@@ -9,11 +9,165 @@ const PY = 548, PR = 15;          // player y and radius
 const GREEN = '#19f0a0', RED = '#ff3b5c', GOLD = '#ffd24a', CYAN = '#5be7ff';
 const TIME_LIMIT = 180;   // seconds: "market close" — hard cap so every session is 1–3 minutes
 const LS_BEST = 'pumpdodge_best_v1';
+const LS_COIN = 'pumpdodge_coin_v1';
+const LIVE_MARKER = 'LIVE-TICKER-CB-v1';   // Pages deploy marker — also in index.html
+const COIN_ORDER = ['BTC', 'ETH', 'SOL'];
+const COINS = {
+  BTC: { id: 'BTC-USD', gecko: 'bitcoin', scalePct: 0.22 },
+  ETH: { id: 'ETH-USD', gecko: 'ethereum', scalePct: 0.32 },
+  SOL: { id: 'SOL-USD', gecko: 'solana', scalePct: 0.50 }
+};
+const WINDOW_MS = 45000, MIN_MOM_MS = 12000, STALE_MS = 8000, OFFLINE_MS = 15000;
+const WS_URL = 'wss://ws-feed.exchange.coinbase.com';
+
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const ri = (a, b) => Math.floor(rand(a, b + 1));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
+
+/* ───────────────────────── live price feed (Coinbase, no API key) ───────────────────────── */
+const FEED = {
+  coin: (function () { try { const s = localStorage.getItem(LS_COIN); if (s && COINS[s]) return s; } catch (e) {} return 'BTC'; })(),
+  price: 0, rawPct: 0, smoothed: 0, hasMomentum: false,
+  live: false, offline: false, mock: false,
+  samples: [], hist: [], lastTick: 0,
+  ws: null, pollTimer: 0, reconnectT: 0, backoff: 1000, resting: false
+};
+function coinCfg() { return COINS[FEED.coin]; }
+function feedApplyPrice(price, ts) {
+  if (!(price > 0) || !isFinite(price)) return;
+  const t = ts || Date.now();
+  FEED.price = price; FEED.lastTick = t;
+  if (!FEED.mock) { FEED.live = true; FEED.offline = false; }
+  const samples = FEED.samples, last = samples[samples.length - 1];
+  if (last && t - last.t < 80 && last.p === price) { recomputeMomentum(t); return; }
+  samples.push({ t, p: price });
+  const cut = t - 90000; while (samples.length && samples[0].t < cut) samples.shift();
+  if (!FEED.hist.length || t - FEED.hist[FEED.hist.length - 1].t > 400) {
+    FEED.hist.push({ t, p: price }); while (FEED.hist.length > 160) FEED.hist.shift();
+  }
+  recomputeMomentum(t);
+}
+function recomputeMomentum(now) {
+  const s = FEED.samples;
+  if (s.length < 2 || s[s.length - 1].t - s[0].t < MIN_MOM_MS) { FEED.hasMomentum = false; FEED.rawPct = 0; return; }
+  const target = now - WINDOW_MS;
+  let a = s[0]; for (let i = 0; i < s.length; i++) { if (s[i].t <= target) a = s[i]; else break; }
+  const b = s[s.length - 1];
+  if (!(a.p > 0)) return;
+  FEED.rawPct = (b.p - a.p) / a.p * 100;
+  FEED.hasMomentum = true;
+}
+function feedUpdate(dt) {
+  const target = FEED.hasMomentum ? FEED.rawPct : 0;
+  FEED.smoothed += (target - FEED.smoothed) * (1 - Math.exp(-(dt || 0.016) / 2.8));
+  if (!FEED.mock) {
+    const ref = FEED.lastTick || FEED.startedAt;
+    if (ref && Date.now() - ref > OFFLINE_MS) { FEED.live = false; FEED.offline = true; FEED.hasMomentum = false; }
+    else if (FEED.lastTick && Date.now() - FEED.lastTick > STALE_MS) startPolling();
+  }
+  if (state === 'play' && G && FEED.live && FEED.hasMomentum) applyMarketEvents();
+}
+function applyMarketEvents() {
+  const intensity = FEED.smoothed / coinCfg().scalePct;
+  if (intensity > 0.85) {
+    if (!G._pumpLatch) {
+      G._pumpLatch = 1;
+      if (G.bull <= 0 && G.bullNext - G.streak > 8) G.bullNext = Math.max(G.streak + 8, G.bullNext - 8);
+    }
+  } else if (intensity < 0.4) G._pumpLatch = 0;
+  if (intensity < -0.85) {
+    if (!G._dumpLatch) {
+      G._dumpLatch = 1;
+      if (G.rugWarn <= 0 && G.rugT > 7) G.rugT = Math.max(6, G.rugT - 7);
+    }
+  } else if (intensity > -0.4) G._dumpLatch = 0;
+}
+function withTO(p, ms) { return Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error('timeout')), ms))]); }
+async function feedRest() {
+  if (FEED.mock || FEED.resting) return;
+  FEED.resting = true;
+  const c = coinCfg();
+  try {
+    const r = await withTO(fetch('https://api.coinbase.com/v2/prices/' + c.id + '/spot'), 4000);
+    const j = await r.json();
+    const p = parseFloat(j && j.data && j.data.amount);
+    if (p > 0) feedApplyPrice(p);
+  } catch (e) {
+    try {
+      const r = await withTO(fetch('https://api.coingecko.com/api/v3/simple/price?ids=' + c.gecko + '&vs_currencies=usd'), 4000);
+      const j = await r.json();
+      const p = j && j[c.gecko] && j[c.gecko].usd;
+      if (p > 0) feedApplyPrice(+p);
+    } catch (e2) { /* stay quiet; stale logic marks offline */ }
+  } finally { FEED.resting = false; }
+}
+function startPolling() {
+  if (FEED.mock || FEED.pollTimer) return;
+  feedRest();
+  FEED.pollTimer = setInterval(() => { if (!FEED.mock) feedRest(); }, 2500);
+}
+function stopPolling() { if (FEED.pollTimer) { clearInterval(FEED.pollTimer); FEED.pollTimer = 0; } }
+function feedCloseWs() {
+  const ws = FEED.ws; FEED.ws = null;
+  if (FEED.reconnectT) { clearTimeout(FEED.reconnectT); FEED.reconnectT = 0; }
+  if (ws) { try { ws.onclose = null; ws.close(); } catch (e) {} }
+}
+function feedConnectWs() {
+  if (FEED.mock || FEED.ws) return;
+  try {
+    const ws = new WebSocket(WS_URL);
+    FEED.ws = ws;
+    ws.onopen = () => {
+      FEED.backoff = 1000;
+      try { ws.send(JSON.stringify({ type: 'subscribe', product_ids: [coinCfg().id], channels: ['ticker'] })); } catch (e) {}
+    };
+    ws.onmessage = ev => {
+      try {
+        const m = JSON.parse(ev.data);
+        if (m.type === 'ticker' && m.product_id === coinCfg().id && m.price) {
+          feedApplyPrice(+m.price);
+          if (FEED.pollTimer) stopPolling();
+        }
+      } catch (e) {}
+    };
+    ws.onerror = () => {};
+    ws.onclose = () => {
+      if (FEED.ws === ws) FEED.ws = null;
+      if (FEED.mock) return;
+      startPolling();
+      const wait = FEED.backoff || 1000;
+      FEED.backoff = Math.min(15000, wait * 1.7);
+      FEED.reconnectT = setTimeout(feedConnectWs, wait);
+    };
+  } catch (e) { FEED.ws = null; startPolling(); }
+}
+function setCoin(id) {
+  if (!COINS[id] || id === FEED.coin) return;
+  FEED.coin = id;
+  try { localStorage.setItem(LS_COIN, id); } catch (e) {}
+  FEED.samples = []; FEED.hist = []; FEED.smoothed = 0; FEED.rawPct = 0; FEED.hasMomentum = false; FEED.price = 0; FEED.lastTick = 0;
+  if (!FEED.mock) { feedCloseWs(); feedRest(); feedConnectWs(); }
+}
+function feedInit() {
+  if (FEED.mock) return;
+  FEED.startedAt = Date.now();
+  feedRest();
+  feedConnectWs();
+}
+function feedMock(series, opts) {
+  FEED.mock = true; feedCloseWs(); stopPolling();
+  FEED.samples = []; FEED.hist = []; FEED.smoothed = 0; FEED.hasMomentum = false;
+  FEED.offline = !!(opts && opts.offline); FEED.live = !FEED.offline;
+  const now = Date.now();
+  for (const s of series || []) {
+    const t = s.t != null ? s.t : now + (s.at || 0);
+    feedApplyPrice(s.p != null ? s.p : s, t);
+  }
+  if (!opts || opts.snap !== false) FEED.smoothed = FEED.rawPct;
+}
+function feedGoOffline() { feedMock(FEED.price > 0 ? [{ p: FEED.price, at: 0 }] : [], { offline: true }); }
 
 /* ───────────────────────── canvas / scaling ───────────────────────── */
 const cv = document.getElementById('c');
@@ -169,7 +323,12 @@ G = newGame();
 const level = () => Math.floor(G.t / 12);
 const speed = () => Math.min(630, 250 + G.t * 2.3) + (G.bull > 0 ? 70 : 0);
 const rowInterval = () => Math.max(0.27, 0.8 - G.t * 0.0045);
-const pRed = () => clamp(0.28 + G.t * 0.0028, 0.28, 0.62);
+const baseRed = () => clamp(0.28 + (G ? G.t : 0) * 0.0028, 0.28, 0.62);
+function pRed() {
+  if (!FEED.live || FEED.offline || !FEED.hasMomentum) return baseRed();
+  const shift = clamp(FEED.smoothed / coinCfg().scalePct, -1, 1) * 0.25;
+  return clamp(0.50 - shift, 0.25, 0.75);
+}
 const mult = () => Math.min(6, 1 + Math.floor(G.streak / 5)) * (G.bull > 0 ? 2 : 1);
 
 function startRun() {
@@ -319,14 +478,31 @@ function drawBackground(sp, dt) {
     ctx.fillStyle = c.up ? 'rgba(25,240,160,0.06)' : 'rgba(255,59,92,0.06)'; ctx.fillRect(c.x - c.w / 2, c.y - c.h, c.w, c.h);
     ctx.fillRect(c.x - 1, c.y - c.h - 14, 2, c.h + 28);
   }
-  // your portfolio chart (score history) as a faint area chart
-  const h = G.hist; if (h.length > 1) {
-    const mx = Math.max(60, ...h), x0 = 10, x1 = W - 10, top = 96, bot = 190;
+  // live price chart when we have ticks, otherwise the run's score history
+  const liveH = FEED.hist.length > 1 ? FEED.hist : null;
+  if (liveH) {
+    const prices = liveH.map(s => s.p);
+    let lo = Math.min.apply(null, prices), hi = Math.max.apply(null, prices);
+    const pad = (hi - lo) * 0.18 || (lo * 0.0004) || 1;
+    lo -= pad; hi += pad;
+    const x0 = 10, x1 = W - 10, top = 96, bot = 190, n = liveH.length;
+    const X = i => lerp(x0, x1, n <= 1 ? 1 : i / (n - 1));
+    const Y = pv => lerp(bot, top, (pv - lo) / (hi - lo));
+    const up = liveH[n - 1].p >= liveH[0].p, col = up ? GREEN : RED;
+    ctx.beginPath(); ctx.moveTo(X(0), bot);
+    for (let k = 0; k < n; k++) ctx.lineTo(X(k), Y(liveH[k].p));
+    ctx.lineTo(X(n - 1), bot); ctx.closePath();
+    ctx.fillStyle = up ? 'rgba(25,240,160,0.08)' : 'rgba(255,59,92,0.08)'; ctx.fill();
+    ctx.beginPath(); for (let k = 0; k < n; k++) k ? ctx.lineTo(X(k), Y(liveH[k].p)) : ctx.moveTo(X(k), Y(liveH[k].p));
+    ctx.strokeStyle = up ? 'rgba(25,240,160,0.5)' : 'rgba(255,59,92,0.5)'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(X(n - 1), Y(liveH[n - 1].p), 2.5, 0, 6.283); ctx.fill();
+  } else if (G.hist.length > 1) {
+    const h = G.hist, mx = Math.max(60, ...h), x0 = 10, x1 = W - 10, top = 96, bot = 190;
     ctx.beginPath(); ctx.moveTo(x0, bot);
-    for (let i = 0; i < h.length; i++) ctx.lineTo(lerp(x0, x1, i / Math.max(h.length - 1, 1) * Math.min(1, h.length / 40)), lerp(bot, top, h[i] / mx));
+    for (let k = 0; k < h.length; k++) ctx.lineTo(lerp(x0, x1, k / Math.max(h.length - 1, 1) * Math.min(1, h.length / 40)), lerp(bot, top, h[k] / mx));
     const ex = lerp(x0, x1, Math.min(1, h.length / 40)), ey = lerp(bot, top, h[h.length - 1] / mx);
     ctx.lineTo(ex, bot); ctx.closePath(); ctx.fillStyle = 'rgba(25,240,160,0.07)'; ctx.fill();
-    ctx.beginPath(); for (let i = 0; i < h.length; i++) { const px = lerp(x0, x1, i / Math.max(h.length - 1, 1) * Math.min(1, h.length / 40)), py = lerp(bot, top, h[i] / mx); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); }
+    ctx.beginPath(); for (let k = 0; k < h.length; k++) { const px = lerp(x0, x1, k / Math.max(h.length - 1, 1) * Math.min(1, h.length / 40)), py = lerp(bot, top, h[k] / mx); k ? ctx.lineTo(px, py) : ctx.moveTo(px, py); }
     ctx.strokeStyle = 'rgba(25,240,160,0.35)'; ctx.lineWidth = 1.5; ctx.stroke();
     ctx.fillStyle = GREEN; ctx.beginPath(); ctx.arc(ex, ey, 2.5, 0, 6.283); ctx.fill();
   }
@@ -382,7 +558,43 @@ function text(t, x, y, size, col, align = 'center', weight = 800, stroke = true)
   if (stroke) { ctx.lineWidth = Math.max(2, size / 6); ctx.strokeStyle = 'rgba(4,6,14,0.85)'; ctx.lineJoin = 'round'; ctx.strokeText(t, x, y); }
   ctx.fillStyle = col; ctx.fillText(t, x, y);
 }
+function fmtPrice(p) {
+  if (!(p > 0)) return '—';
+  if (p >= 1) return '$' + p.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return '$' + p.toFixed(4);
+}
+function fmtPct(x) {
+  const a = Math.abs(x).toFixed(2);
+  return (x > 0.0005 ? '+' : x < -0.0005 ? '−' : '') + a + '%';
+}
+function drawTicker(y) {
+  const live = FEED.live && !FEED.offline;
+  const mom = FEED.hasMomentum;
+  const col = !mom ? '#9fb3e8' : FEED.smoothed > 0.02 ? GREEN : FEED.smoothed < -0.02 ? RED : '#cfd8ff';
+  ctx.fillStyle = live ? GREEN : '#5f729f';
+  ctx.beginPath(); ctx.arc(18, y - 4, 3.2, 0, 6.283); ctx.fill();
+  if (live) { ctx.globalAlpha = 0.3 + 0.3 * Math.sin(time * 4); ctx.beginPath(); ctx.arc(18, y - 4, 6, 0, 6.283); ctx.fill(); ctx.globalAlpha = 1; }
+  text(live ? 'LIVE' : 'offline', 26, y, 10, live ? GREEN : '#7f93c9', 'left', 800, false);
+  text(FEED.coin + '  ' + fmtPrice(FEED.price), W / 2, y, 12, '#e8eefc', 'center', 700, false);
+  const arrow = !mom ? '—' : FEED.smoothed > 0.02 ? '▲ ' : FEED.smoothed < -0.02 ? '▼ ' : '▬ ';
+  text(mom ? arrow + fmtPct(FEED.smoothed) : '—', W - 14, y, 12, col, 'right', 800, false);
+}
+function coinChipBoxes() {
+  const w = 86, h = 36, gap = 10, total = 3 * w + 2 * gap, x0 = (W - total) / 2, y = 368;
+  return COIN_ORDER.map((id, i) => ({ id, x: x0 + i * (w + gap), y, w, h }));
+}
+function drawCoinChips() {
+  for (const b of coinChipBoxes()) {
+    const on = b.id === FEED.coin;
+    ctx.fillStyle = on ? 'rgba(25,240,160,0.18)' : 'rgba(15,22,40,0.85)';
+    rr(b.x, b.y, b.w, b.h, 18); ctx.fill();
+    ctx.strokeStyle = on ? GREEN : 'rgba(255,255,255,0.2)'; ctx.lineWidth = on ? 2 : 1; rr(b.x, b.y, b.w, b.h, 18); ctx.stroke();
+    text(b.id, b.x + b.w / 2, b.y + 24, 15, on ? GREEN : '#cfd8ff', 'center', 800, false);
+  }
+  text('Candles follow this live price.', W / 2, 420, 11, '#7f93c9', 'center', 600, false);
+}
 function drawHUD() {
+  drawTicker(state === 'over' ? 94 : (state === 'play' && G.t > TIME_LIMIT - 30 ? 600 : 614));
   ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fillRect(0, 0, W, 3); ctx.fillStyle = G.t > TIME_LIMIT - 30 ? GOLD : GREEN; ctx.fillRect(0, 0, W * clamp(G.t / TIME_LIMIT, 0, 1), 3);
   if (state === 'play' && G.t > TIME_LIMIT - 30) text('MARKET CLOSES IN ' + Math.ceil(TIME_LIMIT - G.t) + 's', W / 2, 628, 12, GOLD, 'center', 800, true);
   text(String(Math.floor(G.score)).replace(/\B(?=(\d{3})+(?!\d))/g, ','), W / 2, 52, 40, '#fff');
@@ -414,15 +626,17 @@ function drawFx() {
   ctx.globalAlpha = 1;
 }
 function drawTitle() {
-  text('PUMP', W / 2, 232, 74, GREEN); text('& DODGE', W / 2, 298, 54, '#fff');
-  text('Catch green. Dodge red. Don\'t get rugged.', W / 2, 336, 15, '#9fb3e8', 'center', 600, false);
+  text('PUMP', W / 2, 168, 64, GREEN); text('& DODGE', W / 2, 226, 46, '#fff');
+  text("Catch green. Dodge red. Don't get rugged.", W / 2, 258, 14, '#9fb3e8', 'center', 600, false);
+  drawTicker(292);
+  drawCoinChips();
   const pulse = 1 + Math.sin(time * 4) * 0.05;
-  ctx.save(); ctx.translate(W / 2, 420); ctx.scale(pulse, pulse); ctx.fillStyle = 'rgba(25,240,160,0.15)'; rr(-110, -28, 220, 56, 28); ctx.fill();
+  ctx.save(); ctx.translate(W / 2, 470); ctx.scale(pulse, pulse); ctx.fillStyle = 'rgba(25,240,160,0.15)'; rr(-110, -28, 220, 56, 28); ctx.fill();
   ctx.strokeStyle = GREEN; ctx.lineWidth = 2.5; rr(-110, -28, 220, 56, 28); ctx.stroke(); text('TAP TO START', 0, 8, 22, GREEN, 'center', 800, false); ctx.restore();
-  text('drag / ← → to move   ·   M = mute   ·   P = pause', W / 2, 482, 12, '#7f93c9', 'center', 600, false);
-  text('BEST  ' + best, W / 2, 520, 20, GOLD);
-  text(PF.enabled ? (PF.ogp ? 'play.fun leaderboard ON' : 'connecting to play.fun…') : 'PRACTICE MODE', W / 2, 560, 12, '#5f729f', 'center', 700, false);
-  text('Not financial advice. It\'s a game.', W / 2, 620, 10, '#4b5c88', 'center', 600, false);
+  text('drag / ← → to move   ·   M = mute   ·   P = pause', W / 2, 522, 12, '#7f93c9', 'center', 600, false);
+  text('BEST  ' + best, W / 2, 556, 18, GOLD);
+  text(PF.enabled ? (PF.ogp ? 'play.fun leaderboard ON' : 'connecting to play.fun…') : 'PRACTICE MODE', W / 2, 584, 12, '#5f729f', 'center', 700, false);
+  text("Not financial advice. It's a game.", W / 2, 624, 10, '#4b5c88', 'center', 600, false);
 }
 function drawOver() {
   const k = clamp(overT / 0.35, 0, 1); ctx.fillStyle = 'rgba(4,6,14,' + (0.72 * k) + ')'; ctx.fillRect(0, 0, W, H);
@@ -448,6 +662,7 @@ let last = performance.now();
 function frame(now) {
   requestAnimationFrame(frame);
   let dt = Math.min(0.033, (now - last) / 1000); last = now; time += dt;
+  try { feedUpdate(dt); } catch (e) {}
   if (PF.statusT > 0) PF.statusT -= dt;
   if (state === 'play') update(dt);
   else if (state === 'title') { G.t += dt * 0; demoUpdate(dt); }
@@ -476,6 +691,8 @@ function demoUpdate(dt) {
 /* ───────────────────────── input ───────────────────────── */
 const keys = {};
 function toLogicalX(e) { const r = cv.getBoundingClientRect(); return (e.clientX - r.left) / r.width * W; }
+function toLogicalY(e) { const r = cv.getBoundingClientRect(); return (e.clientY - r.top) / r.height * H; }
+function hitCoinAt(x, y) { return coinChipBoxes().find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h); }
 let drag = null;
 function tapAction() {
   audioInit();
@@ -485,7 +702,12 @@ function tapAction() {
 }
 cv.addEventListener('pointerdown', e => {
   e.preventDefault(); cv.setPointerCapture && cv.setPointerCapture(e.pointerId); audioInit();
-  const x = toLogicalX(e); drag = { id: e.pointerId, x0: x, p0: G.px, type: e.pointerType };
+  const x = toLogicalX(e), y = toLogicalY(e);
+  if (state === 'title') {
+    const hit = hitCoinAt(x, y);
+    if (hit) { setCoin(hit.id); return; }
+  }
+  drag = { id: e.pointerId, x0: x, p0: G.px, type: e.pointerType };
   tapAction();
   if (state === 'play') { drag.p0 = G.px; drag.x0 = x; if (e.pointerType === 'mouse') G.target = x; }
 });
@@ -499,6 +721,11 @@ cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', 
 addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (['arrowleft', 'arrowright', ' ', 'arrowup', 'arrowdown'].includes(k)) e.preventDefault();
+  if (state === 'title') {
+    if (k === 'arrowleft' || k === 'a') { setCoin(COIN_ORDER[(COIN_ORDER.indexOf(FEED.coin) + 2) % 3]); return; }
+    if (k === 'arrowright' || k === 'd') { setCoin(COIN_ORDER[(COIN_ORDER.indexOf(FEED.coin) + 1) % 3]); return; }
+    if (k === '1') setCoin('BTC'); if (k === '2') setCoin('ETH'); if (k === '3') setCoin('SOL');
+  }
   if (k === 'arrowleft' || k === 'a') keys.l = true; if (k === 'arrowright' || k === 'd') keys.r = true;
   if (e.repeat) return;
   if (k === ' ' || k === 'enter') tapAction();
@@ -512,8 +739,13 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && sta
 addEventListener('blur', () => { if (state === 'play') togglePause(); });
 
 // handy for automated tests
-window.__pd = { get state() { return state; }, get G() { return G; }, PF, startRun, W, H, PY, skip(t) { G.t += t; }, setBest(v) { best = v; } };
+window.__pd = {
+  get state() { return state; }, get G() { return G; }, PF, startRun, W, H, PY,
+  skip(t) { G.t += t; }, setBest(v) { best = v; },
+  FEED, pRed, baseRed, setCoin, coinChipBoxes, feedApplyPrice, feedMock, feedGoOffline, LIVE_MARKER
+};
 
 initPlayFun();
+feedInit();
 requestAnimationFrame(frame);
 })();

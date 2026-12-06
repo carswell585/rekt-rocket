@@ -5,3 +5,8 @@ tests/last-results.json
 docs-notes/
 screenshots-review/
 tests/*.log
+
+tests/feed-results.json
+tests/feed-run.log
+tests/realtime.log
+tests/rt*.log
