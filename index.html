@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#070b14" />
+<title>PUMP &amp; DODGE — catch green candles, dodge the dump</title>
+<meta name="description" content="A fast 90-second arcade game. Catch green candles, dodge red dumps, survive the rug pull. Original art, zero wallets needed to play." />
+<!--
+  PLAY.FUN: the x-ogp-key value is your *creator API key* (public, like a Stripe publishable key;
+  from https://play.fun/dashboard > Creator Credentials). It is NOT the game ID and never a secret key.
+  Replace the placeholder after you register the game, and set PLAYFUN_GAME_ID in config.js
+  (or let play.fun pass ?gameId=... when it embeds the game). See README.md.
+-->
+<meta name="x-ogp-key" content="PLACEHOLDER-REPLACE-WITH-CREATOR-API-KEY" id="ogp-key-meta" />
+<style>
+  /* Layout rules from the play.fun iframe handoff: full-height flex column, only #main shrinks,
+     fixed top spacer under play.fun's header overlay, no position:fixed, no JS-locked heights. */
+  html,body{height:100%;margin:0;background:#04060c;overflow:hidden;touch-action:none;overscroll-behavior:none;
+    -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;font-family:system-ui,sans-serif}
+  body{display:flex;flex-direction:column}
+  #topSpacer{height:var(--ogp-safe-top-inset,0px);flex-shrink:0;background:#04060c}
+  body.in-dashboard #topSpacer{height:90px}               /* clears play.fun's header bar (change this one number if it changes) */
+  #gameFrame{flex:1;display:flex;flex-direction:column;overflow:hidden;min-height:0}
+  #main{flex:1;display:flex;align-items:center;justify-content:center;overflow:hidden;min-height:0;position:relative}
+  canvas{display:block;touch-action:none;outline:none}
+  #mute{position:absolute;right:8px;top:8px;width:34px;height:34px;border-radius:50%;border:1px solid #ffffff33;flex-shrink:0;
+    background:#0b1220cc;color:#cfe;font-size:16px;line-height:32px;text-align:center;cursor:pointer;padding:0;z-index:2}
+</style>
+</head>
+<body>
+<div id="topSpacer"></div>
+<div id="gameFrame">
+  <div id="main">
+    <canvas id="c" tabindex="0" aria-label="Pump and Dodge game"></canvas>
+    <button id="mute" aria-label="Toggle sound" title="Sound (M)">♪</button>
+  </div>
+</div>
+<script>
+  if (/[?&]inDashboard=true/.test(location.search)) document.body.classList.add('in-dashboard');
+</script>
+<script src="config.js"></script>
+<script src="game.js"></script>
+</body>
+</html>

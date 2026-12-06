@@ -1,0 +1,6 @@
+node_modules/
+tests/node_modules/
+tests/run.log
+tests/last-results.json
+docs-notes/
+screenshots-review/
