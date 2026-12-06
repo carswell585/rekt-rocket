@@ -17,13 +17,17 @@ const M_GREEN = 0.04, M_WHALE = 0.30, M_RED = 0.40, M_RUG = 0.25, M_CLOSE = 0.02
 const BANK_SALT = 'pd1|candles|';
 const LS_COIN = 'pumpdodge_coin_v1';
 const WAGER_MARKER = 'WAGER-BANK-v1';
-const LIVE_MARKER = 'LIVE-TICKER-CB-v1';   // Pages deploy marker — also in index.html
+const LIVE_MARKER = 'LIVE-TICKER-CB-v1';
+const PRO_MARKER = 'PRO-CANDLES-v1';   // Pages deploy marker — also in index.html
+const C_UP = '#26a69a', C_DN = '#ef5350', C_WHALE = '#e8b923', C_DIA = '#26c6da';  // TradingView-style candle colors
 const COIN_ORDER = ['BTC', 'ETH', 'SOL'];
 const COINS = {
   BTC: { id: 'BTC-USD', gecko: 'bitcoin', scalePct: 0.22 },
   ETH: { id: 'ETH-USD', gecko: 'ethereum', scalePct: 0.32 },
   SOL: { id: 'SOL-USD', gecko: 'solana', scalePct: 0.50 }
 };
+const PRODUCT_TO_COIN = Object.fromEntries(COIN_ORDER.map(id => [COINS[id].id, id]));
+const ALL_PRODUCTS = COIN_ORDER.map(id => COINS[id].id);
 const WINDOW_MS = 45000, MIN_MOM_MS = 12000, STALE_MS = 8000, OFFLINE_MS = 15000;
 const WS_URL = 'wss://ws-feed.exchange.coinbase.com';
 
@@ -34,41 +38,69 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 
 /* ───────────────────────── live price feed (Coinbase, no API key) ───────────────────────── */
+function freshQuote() { return { price: 0, rawPct: 0, smoothed: 0, hasMomentum: false, samples: [], hist: [], ohlc: [], lastTick: 0 }; }
 const FEED = {
   coin: (function () { try { const s = localStorage.getItem(LS_COIN); if (s && COINS[s]) return s; } catch (e) {} return 'BTC'; })(),
+  quotes: Object.fromEntries(COIN_ORDER.map(id => [id, freshQuote()])),
   price: 0, rawPct: 0, smoothed: 0, hasMomentum: false,
   live: false, offline: false, mock: false,
   samples: [], hist: [], lastTick: 0,
   ws: null, pollTimer: 0, reconnectT: 0, backoff: 1000, resting: false
 };
 function coinCfg() { return COINS[FEED.coin]; }
-function feedApplyPrice(price, ts) {
-  if (!(price > 0) || !isFinite(price)) return;
-  const t = ts || Date.now();
-  FEED.price = price; FEED.lastTick = t;
-  if (!FEED.mock) { FEED.live = true; FEED.offline = false; }
-  const samples = FEED.samples, last = samples[samples.length - 1];
-  if (last && t - last.t < 80 && last.p === price) { recomputeMomentum(t); return; }
-  samples.push({ t, p: price });
-  const cut = t - 90000; while (samples.length && samples[0].t < cut) samples.shift();
-  if (!FEED.hist.length || t - FEED.hist[FEED.hist.length - 1].t > 400) {
-    FEED.hist.push({ t, p: price }); while (FEED.hist.length > 160) FEED.hist.shift();
-  }
-  recomputeMomentum(t);
+function qof(id) { return FEED.quotes[id || FEED.coin]; }
+function bindQuote() {
+  const Q = qof();
+  FEED.price = Q.price; FEED.rawPct = Q.rawPct; FEED.smoothed = Q.smoothed; FEED.hasMomentum = Q.hasMomentum;
+  FEED.samples = Q.samples; FEED.hist = Q.hist; FEED.lastTick = Q.lastTick;
 }
-function recomputeMomentum(now) {
-  const s = FEED.samples;
-  if (s.length < 2 || s[s.length - 1].t - s[0].t < MIN_MOM_MS) { FEED.hasMomentum = false; FEED.rawPct = 0; return; }
+function recomputeMomentumQ(Q, now) {
+  const s = Q.samples;
+  if (s.length < 2 || s[s.length - 1].t - s[0].t < MIN_MOM_MS) { Q.hasMomentum = false; Q.rawPct = 0; return; }
   const target = now - WINDOW_MS;
   let a = s[0]; for (let i = 0; i < s.length; i++) { if (s[i].t <= target) a = s[i]; else break; }
   const b = s[s.length - 1];
   if (!(a.p > 0)) return;
-  FEED.rawPct = (b.p - a.p) / a.p * 100;
-  FEED.hasMomentum = true;
+  Q.rawPct = (b.p - a.p) / a.p * 100;
+  Q.hasMomentum = true;
+}
+function pushOhlc(Q, price, t) {
+  const bucket = 1000;
+  const barT = Math.floor(t / bucket) * bucket;
+  const bar = Q.ohlc[Q.ohlc.length - 1];
+  if (!bar || bar.t !== barT) {
+    Q.ohlc.push({ t: barT, o: price, h: price, l: price, c: price });
+    while (Q.ohlc.length > 56) Q.ohlc.shift();
+  } else {
+    if (price > bar.h) bar.h = price; if (price < bar.l) bar.l = price; bar.c = price;
+  }
+}
+function feedApplyPrice(price, ts, coin) {
+  if (!(price > 0) || !isFinite(price)) return;
+  const id = (coin && COINS[coin]) ? coin : FEED.coin;
+  const Q = qof(id);
+  const t = ts || Date.now();
+  Q.price = price; Q.lastTick = t;
+  if (!FEED.mock) { FEED.live = true; FEED.offline = false; }
+  const samples = Q.samples, last = samples[samples.length - 1];
+  if (last && t - last.t < 80 && last.p === price) { recomputeMomentumQ(Q, t); if (id === FEED.coin) bindQuote(); return; }
+  samples.push({ t, p: price });
+  const cut = t - 90000; while (samples.length && samples[0].t < cut) samples.shift();
+  if (!Q.hist.length || t - Q.hist[Q.hist.length - 1].t > 400) {
+    Q.hist.push({ t, p: price }); while (Q.hist.length > 160) Q.hist.shift();
+  }
+  pushOhlc(Q, price, t);
+  recomputeMomentumQ(Q, t);
+  if (id === FEED.coin) bindQuote();
 }
 function feedUpdate(dt) {
-  const target = FEED.hasMomentum ? FEED.rawPct : 0;
-  FEED.smoothed += (target - FEED.smoothed) * (1 - Math.exp(-(dt || 0.016) / 2.8));
+  for (const id of COIN_ORDER) {
+    const Q = qof(id);
+    const target = Q.hasMomentum ? Q.rawPct : 0;
+    Q.smoothed += (target - Q.smoothed) * (1 - Math.exp(-(dt || 0.016) / 2.8));
+  }
+  const Q = qof();
+  FEED.smoothed = Q.smoothed; FEED.rawPct = Q.rawPct; FEED.hasMomentum = Q.hasMomentum; FEED.price = Q.price; FEED.lastTick = Q.lastTick;
   if (!FEED.mock) {
     const ref = FEED.lastTick || FEED.startedAt;
     if (ref && Date.now() - ref > OFFLINE_MS) { FEED.live = false; FEED.offline = true; FEED.hasMomentum = false; }
@@ -95,20 +127,27 @@ function withTO(p, ms) { return Promise.race([p, new Promise((_, r) => setTimeou
 async function feedRest() {
   if (FEED.mock || FEED.resting) return;
   FEED.resting = true;
-  const c = coinCfg();
   try {
-    const r = await withTO(fetch('https://api.coinbase.com/v2/prices/' + c.id + '/spot'), 4000);
-    const j = await r.json();
-    const p = parseFloat(j && j.data && j.data.amount);
-    if (p > 0) feedApplyPrice(p);
-  } catch (e) {
-    try {
-      const r = await withTO(fetch('https://api.coingecko.com/api/v3/simple/price?ids=' + c.gecko + '&vs_currencies=usd'), 4000);
+    await Promise.all(COIN_ORDER.map(async id => {
+      try {
+        const r = await withTO(fetch('https://api.coinbase.com/v2/prices/' + COINS[id].id + '/spot'), 4000);
+        const j = await r.json();
+        const p = parseFloat(j && j.data && j.data.amount);
+        if (p > 0) feedApplyPrice(p, Date.now(), id);
+      } catch (e) { /* try batch fallback below */ }
+    }));
+    const missing = COIN_ORDER.filter(id => !qof(id).price);
+    if (missing.length) {
+      const ids = missing.map(id => COINS[id].gecko).join(',');
+      const r = await withTO(fetch('https://api.coingecko.com/api/v3/simple/price?ids=' + ids + '&vs_currencies=usd'), 4000);
       const j = await r.json();
-      const p = j && j[c.gecko] && j[c.gecko].usd;
-      if (p > 0) feedApplyPrice(+p);
-    } catch (e2) { /* stay quiet; stale logic marks offline */ }
-  } finally { FEED.resting = false; }
+      for (const id of missing) {
+        const p = j && j[COINS[id].gecko] && j[COINS[id].gecko].usd;
+        if (p > 0) feedApplyPrice(+p, Date.now(), id);
+      }
+    }
+  } catch (e) { /* stay quiet; stale logic marks offline */ }
+  finally { FEED.resting = false; }
 }
 function startPolling() {
   if (FEED.mock || FEED.pollTimer) return;
@@ -128,14 +167,15 @@ function feedConnectWs() {
     FEED.ws = ws;
     ws.onopen = () => {
       FEED.backoff = 1000;
-      try { ws.send(JSON.stringify({ type: 'subscribe', product_ids: [coinCfg().id], channels: ['ticker'] })); } catch (e) {}
+      try { ws.send(JSON.stringify({ type: 'subscribe', product_ids: ALL_PRODUCTS, channels: ['ticker'] })); } catch (e) {}
     };
     ws.onmessage = ev => {
       try {
         const m = JSON.parse(ev.data);
-        if (m.type === 'ticker' && m.product_id === coinCfg().id && m.price) {
-          feedApplyPrice(+m.price);
-          if (FEED.pollTimer) stopPolling();
+        const id = m.product_id && PRODUCT_TO_COIN[m.product_id];
+        if (m.type === 'ticker' && id && m.price) {
+          feedApplyPrice(+m.price, Date.now(), id);
+          if (id === FEED.coin && FEED.pollTimer) stopPolling();
         }
       } catch (e) {}
     };
@@ -154,25 +194,29 @@ function setCoin(id) {
   if (!COINS[id] || id === FEED.coin) return;
   FEED.coin = id;
   try { localStorage.setItem(LS_COIN, id); } catch (e) {}
-  FEED.samples = []; FEED.hist = []; FEED.smoothed = 0; FEED.rawPct = 0; FEED.hasMomentum = false; FEED.price = 0; FEED.lastTick = 0;
-  if (!FEED.mock) { feedCloseWs(); feedRest(); feedConnectWs(); }
+  bindQuote();
+  // Keep each coin's history; the socket already subscribes to all three, so no reconnect.
+  if (!FEED.mock && !qof().price) feedRest();
 }
 function feedInit() {
   if (FEED.mock) return;
   FEED.startedAt = Date.now();
+  bindQuote();
   feedRest();
   feedConnectWs();
 }
 function feedMock(series, opts) {
   FEED.mock = true; feedCloseWs(); stopPolling();
-  FEED.samples = []; FEED.hist = []; FEED.smoothed = 0; FEED.hasMomentum = false;
+  const Q = qof();
+  Q.samples = []; Q.hist = []; Q.ohlc = []; Q.smoothed = 0; Q.hasMomentum = false; Q.rawPct = 0; Q.price = 0; Q.lastTick = 0;
+  bindQuote();
   FEED.offline = !!(opts && opts.offline); FEED.live = !FEED.offline;
   const now = Date.now();
   for (const s of series || []) {
     const t = s.t != null ? s.t : now + (s.at || 0);
     feedApplyPrice(s.p != null ? s.p : s, t);
   }
-  if (!opts || opts.snap !== false) FEED.smoothed = FEED.rawPct;
+  if (!opts || opts.snap !== false) { FEED.smoothed = FEED.rawPct; qof().smoothed = FEED.rawPct; }
 }
 function feedGoOffline() { feedMock(FEED.price > 0 ? [{ p: FEED.price, at: 0 }] : [], { offline: true }); }
 
@@ -382,7 +426,7 @@ let state = 'title';   // title | bet | play | over | pause
 let best = parseFloat(localStorage.getItem(LS_BEST) || '0') || 0;   // best round multiplier
 let G = null, overT = 0, newBest = false, time = 0;
 const bg = { grid: 0, ghosts: [], stars: [] };
-for (let i = 0; i < 14; i++) bg.ghosts.push({ x: rand(0, W), y: rand(0, H), h: rand(30, 110), w: rand(10, 18), up: Math.random() < 0.55, v: rand(0.25, 0.6) });
+for (let i = 0; i < 10; i++) bg.ghosts.push({ x: rand(0, W), y: rand(0, H), h: rand(14, 42), w: rand(6, 12), wickUp: rand(4, 18), wickDn: rand(4, 18), up: Math.random() < 0.55, v: rand(0.25, 0.6) });
 for (let i = 0; i < 50; i++) bg.stars.push({ x: rand(0, W), y: rand(0, H), r: rand(0.4, 1.4), v: rand(8, 28) });
 
 function newGame() {
@@ -406,6 +450,13 @@ const gainF = () => streakF() * (G.bull > 0 ? 2 : 1);                           
 const BET = { stake: 100, typed: '', drag: false };
 function clampStake() { BET.stake = bank.bal <= 0 ? 0 : clamp(Math.round(BET.stake || 1), 1, bank.bal); }
 function setStake(n, keepTyped) { BET.stake = bank.bal <= 0 ? 0 : clamp(Math.round(n), 1, bank.bal); if (!keepTyped) BET.typed = ''; }
+function enterCoin() {
+  checkDay(); G = newGame(); state = 'coin'; A.musicOn = false;
+}
+function confirmCoin() {
+  if (state !== 'coin' && state !== 'title') return;
+  enterBet();
+}
 function enterBet() {
   checkDay(); G = newGame(); state = 'bet'; A.musicOn = false; BET.typed = ''; BET.drag = false;
   setStake(bank.lastStake || 100);
@@ -429,10 +480,17 @@ function banner(t, d = 1.2) { G.banner = t; G.bannerT = d; G.bannerD = d; }
 
 /* ───────────────────────── spawning ───────────────────────── */
 function addCand(type, x, y, extra) {
-  const c = { type, x, y, w: 26, h: rand(34, 74), passed: false, near: false, seed: Math.random() * 6.28 };
-  if (type === 'whale') { c.w = 40; c.h = 86; }
-  if (type === 'dia') { c.w = 28; c.h = 28; }
-  if (type === 'rug') { c.w = CW - 4; c.h = 36; }
+  // w/h are the rectangular BODY. Wicks are visual only and are not part of the hitbox.
+  const c = { type, x, y, w: ri(20, 28), h: ri(22, 62), wickUp: 0, wickDn: 0, passed: false, near: false, seed: Math.random() * 6.28 };
+  const roll = Math.random();
+  if (roll < 0.10) { c.h = ri(3, 9); c.wickUp = ri(12, 28); c.wickDn = ri(12, 28); }             // doji
+  else if (roll < 0.22) {                                                                      // pin bar / long wick
+    if (type === 'r') { c.wickUp = ri(Math.floor(c.h * 0.7), Math.floor(c.h * 1.5) + 8); c.wickDn = ri(3, 10); }
+    else { c.wickDn = ri(Math.floor(c.h * 0.7), Math.floor(c.h * 1.5) + 8); c.wickUp = ri(3, 10); }
+  } else { c.wickUp = ri(4, Math.max(8, Math.floor(c.h * 0.7))); c.wickDn = ri(4, Math.max(8, Math.floor(c.h * 0.7))); }
+  if (type === 'whale') { c.w = 42; c.h = 70; c.wickUp = ri(8, 22); c.wickDn = ri(10, 28); }
+  if (type === 'dia') { c.w = 26; c.h = 26; c.wickUp = 10; c.wickDn = 10; }
+  if (type === 'rug') { c.w = CW - 8; c.h = 44; c.wickUp = ri(6, 14); c.wickDn = ri(48, 88); }   // long-wick dump
   if (extra) Object.assign(c, extra); G.cands.push(c);
 }
 function spawnRow(rug) {
@@ -547,8 +605,10 @@ function update(dt) {
     c.y += sp * dt;
     const green = c.type === 'g' || c.type === 'whale' || c.type === 'dia';
     const dx = Math.abs(c.x - G.px), dy = Math.abs(c.y - PY);
-    const hw = c.w / 2 + PR * 0.78, hh = c.h / 2 + 12 + PR * 0.6;   // body + a little wick forgiveness
-    if (!c.dead && dx < hw && dy < (c.type === 'dia' ? c.h / 2 + PR : (c.type === 'rug' ? c.h / 2 + PR * 0.6 : c.h / 2 + PR * 0.6))) {
+    // Hitbox = body + a small margin. Upper/lower wicks are visual only and never punish or reward.
+    const hw = c.w / 2 + PR * 0.78;
+    const hh = c.type === 'dia' ? c.h / 2 + PR : c.h / 2 + PR * 0.6;
+    if (!c.dead && dx < hw && dy < hh) {
       if (green) collect(c); else if (c.type !== 'whale') hit(c);
     } else if (!c.dead && !green && !c.near && dx < hw + 11 && dx >= hw && dy < c.h / 2 + PR) {
       c.near = true; G.dodged++; addMult(M_CLOSE, c.x, PY - 30, '#ffb3c1', 'CLOSE'); sfx.near();
@@ -587,67 +647,135 @@ function drawBackground(sp, dt) {
   for (let x = 0; x <= W; x += 60) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
   ctx.stroke();
   for (const c of bg.ghosts) {
-    c.y += sp * dt * c.v; if (c.y - c.h > H) { c.y = -c.h - 20; c.x = rand(0, W); c.h = rand(30, 110); c.up = Math.random() < 0.55; }
-    ctx.fillStyle = c.up ? 'rgba(25,240,160,0.06)' : 'rgba(255,59,92,0.06)'; ctx.fillRect(c.x - c.w / 2, c.y - c.h, c.w, c.h);
-    ctx.fillRect(c.x - 1, c.y - c.h - 14, 2, c.h + 28);
+    c.y += sp * dt * c.v; if (c.y - c.h - (c.wickDn || 0) > H) { c.y = -c.h - 20; c.x = rand(0, W); c.h = rand(14, 42); c.w = rand(6, 12); c.wickUp = rand(4, 18); c.wickDn = rand(4, 18); c.up = Math.random() < 0.55; }
+    const col = c.up ? 'rgba(38,166,154,0.07)' : 'rgba(239,83,80,0.07)';
+    ctx.strokeStyle = col; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(c.x, c.y - c.h / 2 - (c.wickUp || 8)); ctx.lineTo(c.x, c.y + c.h / 2 + (c.wickDn || 8)); ctx.stroke();
+    ctx.fillStyle = col; ctx.fillRect(c.x - c.w / 2, c.y - c.h / 2, c.w, Math.max(1, c.h));
   }
-  // live price chart when we have ticks, otherwise the run's score history
+  if (state === 'play' || state === 'pause' || state === 'over') drawPriceChart();
+}
+function quotePct(Q) {
+  if (!Q) return null;
+  if (Q.hasMomentum) return Q.smoothed;
+  const a = Q.samples;
+  if (!a || a.length < 2 || !(a[0].p > 0)) return null;
+  return (a[a.length - 1].p - a[0].p) / a[0].p * 100;
+}
+function fmtAxis(p) {
+  if (!(p > 0)) return '';
+  if (p >= 1000) return p.toLocaleString('en-US', { maximumFractionDigits: 0 });
+  if (p >= 100) return p.toFixed(1);
+  return p.toFixed(p >= 10 ? 2 : 3);
+}
+function drawPriceChart() {
+  const Q = qof ? qof() : null;
+  const bars = Q && Q.ohlc && Q.ohlc.length > 2 ? Q.ohlc : null;
   const liveH = FEED.hist.length > 1 ? FEED.hist : null;
-  if (liveH) {
-    const prices = liveH.map(s => s.p);
-    let lo = Math.min.apply(null, prices), hi = Math.max.apply(null, prices);
-    const pad = (hi - lo) * 0.18 || (lo * 0.0004) || 1;
-    lo -= pad; hi += pad;
-    const x0 = 10, x1 = W - 10, top = 96, bot = 190, n = liveH.length;
-    const X = i => lerp(x0, x1, n <= 1 ? 1 : i / (n - 1));
-    const Y = pv => lerp(bot, top, (pv - lo) / (hi - lo));
-    const up = liveH[n - 1].p >= liveH[0].p, col = up ? GREEN : RED;
+  const top = 122, bot = 214, x0 = 8, x1 = W - 46;
+  let lo, hi;
+  if (bars) {
+    lo = Infinity; hi = -Infinity;
+    for (const b of bars) { if (b.l < lo) lo = b.l; if (b.h > hi) hi = b.h; }
+  } else if (liveH) {
+    lo = Infinity; hi = -Infinity;
+    for (const s of liveH) { if (s.p < lo) lo = s.p; if (s.p > hi) hi = s.p; }
+  } else if (G.hist.length > 1) {
+    lo = 0; hi = Math.max(60, ...G.hist);
+  } else return;
+  const pad = (hi - lo) * 0.16 || (lo * 0.0004) || 1;
+  lo -= pad; hi += pad;
+  const Y = pv => lerp(bot, top, (pv - lo) / (hi - lo));
+  ctx.fillStyle = 'rgba(6,10,20,0.28)'; ctx.fillRect(0, top - 10, W, bot - top + 20);
+  ctx.strokeStyle = 'rgba(140,160,200,0.10)'; ctx.lineWidth = 1;
+  const steps = 4;
+  for (let i = 0; i <= steps; i++) {
+    const py = lerp(bot, top, i / steps), pv = lo + (hi - lo) * (i / steps);
+    ctx.beginPath(); ctx.moveTo(x0, Math.round(py) + 0.5); ctx.lineTo(W - 6, Math.round(py) + 0.5); ctx.stroke();
+    if (bars || liveH) text(fmtAxis(pv), W - 6, py - 2, 8, 'rgba(180,195,230,0.50)', 'right', 600, false);
+  }
+  if (bars) {
+    const n = bars.length, slots = 48, slot = (x1 - x0) / slots, bw = Math.min(5.5, slot * 0.68);
+    const origin = x1 - n * slot;   // right-aligned, so early ticks stay small
+    ctx.globalAlpha = 0.82;
+    for (let i = 0; i < n; i++) {
+      const b = bars[i], x = origin + slot * (i + 0.5);
+      const col = b.c >= b.o ? C_UP : C_DN;
+      const yO = Y(b.o), yC = Y(b.c);
+      ctx.strokeStyle = col; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x, Y(b.h)); ctx.lineTo(x, Y(b.l)); ctx.stroke();
+      ctx.fillStyle = col; ctx.fillRect(x - bw / 2, Math.min(yO, yC), bw, Math.max(1, Math.abs(yC - yO)));
+    }
+    ctx.globalAlpha = 1;
+    const last = bars[n - 1].c, y = Y(last), up = last >= bars[0].o;
+    ctx.strokeStyle = up ? 'rgba(38,166,154,0.55)' : 'rgba(239,83,80,0.55)';
+    ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke(); ctx.setLineDash([]);
+    const tag = fmtAxis(last), tw = Math.max(36, tag.length * 5.2 + 6);
+    ctx.fillStyle = up ? C_UP : C_DN; ctx.fillRect(W - 8 - tw, y - 7, tw, 13);
+    text(tag, W - 11, y + 3, 8, '#071016', 'right', 800, false);
+  } else if (liveH) {
+    const n = liveH.length, X = i => lerp(x0, x1, n <= 1 ? 1 : i / (n - 1));
+    const up = liveH[n - 1].p >= liveH[0].p, col = up ? C_UP : C_DN;
     ctx.beginPath(); ctx.moveTo(X(0), bot);
     for (let k = 0; k < n; k++) ctx.lineTo(X(k), Y(liveH[k].p));
     ctx.lineTo(X(n - 1), bot); ctx.closePath();
-    ctx.fillStyle = up ? 'rgba(25,240,160,0.08)' : 'rgba(255,59,92,0.08)'; ctx.fill();
+    ctx.fillStyle = up ? 'rgba(38,166,154,0.08)' : 'rgba(239,83,80,0.08)'; ctx.fill();
     ctx.beginPath(); for (let k = 0; k < n; k++) k ? ctx.lineTo(X(k), Y(liveH[k].p)) : ctx.moveTo(X(k), Y(liveH[k].p));
-    ctx.strokeStyle = up ? 'rgba(25,240,160,0.5)' : 'rgba(255,59,92,0.5)'; ctx.lineWidth = 1.5; ctx.stroke();
-    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(X(n - 1), Y(liveH[n - 1].p), 2.5, 0, 6.283); ctx.fill();
+    ctx.strokeStyle = up ? 'rgba(38,166,154,0.55)' : 'rgba(239,83,80,0.55)'; ctx.lineWidth = 1.25; ctx.stroke();
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(X(n - 1), Y(liveH[n - 1].p), 2.2, 0, 6.283); ctx.fill();
   } else if (G.hist.length > 1) {
-    const h = G.hist, mx = Math.max(60, ...h), x0 = 10, x1 = W - 10, top = 96, bot = 190;
+    const h = G.hist, mx = hi, X = k => lerp(x0, x1, k / Math.max(h.length - 1, 1) * Math.min(1, h.length / 40));
     ctx.beginPath(); ctx.moveTo(x0, bot);
-    for (let k = 0; k < h.length; k++) ctx.lineTo(lerp(x0, x1, k / Math.max(h.length - 1, 1) * Math.min(1, h.length / 40)), lerp(bot, top, h[k] / mx));
-    const ex = lerp(x0, x1, Math.min(1, h.length / 40)), ey = lerp(bot, top, h[h.length - 1] / mx);
-    ctx.lineTo(ex, bot); ctx.closePath(); ctx.fillStyle = 'rgba(25,240,160,0.07)'; ctx.fill();
-    ctx.beginPath(); for (let k = 0; k < h.length; k++) { const px = lerp(x0, x1, k / Math.max(h.length - 1, 1) * Math.min(1, h.length / 40)), py = lerp(bot, top, h[k] / mx); k ? ctx.lineTo(px, py) : ctx.moveTo(px, py); }
-    ctx.strokeStyle = 'rgba(25,240,160,0.35)'; ctx.lineWidth = 1.5; ctx.stroke();
-    ctx.fillStyle = GREEN; ctx.beginPath(); ctx.arc(ex, ey, 2.5, 0, 6.283); ctx.fill();
+    for (let k = 0; k < h.length; k++) ctx.lineTo(X(k), lerp(bot, top, h[k] / mx));
+    const ex = X(h.length - 1), ey = lerp(bot, top, h[h.length - 1] / mx);
+    ctx.lineTo(ex, bot); ctx.closePath(); ctx.fillStyle = 'rgba(38,166,154,0.07)'; ctx.fill();
+    ctx.beginPath(); for (let k = 0; k < h.length; k++) { const px = X(k), py = lerp(bot, top, h[k] / mx); k ? ctx.lineTo(px, py) : ctx.moveTo(px, py); }
+    ctx.strokeStyle = 'rgba(38,166,154,0.35)'; ctx.lineWidth = 1.25; ctx.stroke();
+    ctx.fillStyle = C_UP; ctx.beginPath(); ctx.arc(ex, ey, 2.2, 0, 6.283); ctx.fill();
   }
 }
 function rr(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
 function drawCand(c) {
   const x = c.x, y = c.y;
+  const wu = c.wickUp == null ? 10 : c.wickUp, wd = c.wickDn == null ? 10 : c.wickDn;
   if (c.type === 'dia') {
-    ctx.save(); ctx.translate(x, y); ctx.rotate(Math.sin(time * 3 + c.seed) * 0.3); ctx.shadowColor = CYAN; ctx.shadowBlur = 16;
-    ctx.fillStyle = CYAN; ctx.beginPath(); ctx.moveTo(0, -15); ctx.lineTo(13, -4); ctx.lineTo(0, 15); ctx.lineTo(-13, -4); ctx.closePath(); ctx.fill();
-    ctx.shadowBlur = 0; ctx.fillStyle = '#c9f7ff'; ctx.beginPath(); ctx.moveTo(0, -15); ctx.lineTo(13, -4); ctx.lineTo(0, -4); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#2aa9c4'; ctx.beginPath(); ctx.moveTo(0, -4); ctx.lineTo(-13, -4); ctx.lineTo(0, 15); ctx.closePath(); ctx.fill(); ctx.restore(); return;
+    ctx.save(); ctx.translate(x, y); ctx.rotate(Math.sin(time * 3 + c.seed) * 0.18);
+    ctx.strokeStyle = C_DIA; ctx.lineWidth = 1.25;
+    ctx.beginPath(); ctx.moveTo(0, -15 - wu * 0.4); ctx.lineTo(0, 15 + wd * 0.4); ctx.stroke();
+    ctx.fillStyle = C_DIA;
+    ctx.beginPath(); ctx.moveTo(0, -15); ctx.lineTo(13, -4); ctx.lineTo(0, 15); ctx.lineTo(-13, -4); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#b2ebf2';
+    ctx.beginPath(); ctx.moveTo(0, -15); ctx.lineTo(13, -4); ctx.lineTo(0, -4); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#00838f';
+    ctx.beginPath(); ctx.moveTo(0, -4); ctx.lineTo(-13, -4); ctx.lineTo(0, 15); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#e0f7fa'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, -15); ctx.lineTo(13, -4); ctx.lineTo(0, 15); ctx.lineTo(-13, -4); ctx.closePath(); ctx.stroke();
+    ctx.restore(); return;
   }
   if (c.type === 'rug') {
-    const w = c.w, h = c.h; ctx.save(); ctx.shadowColor = RED; ctx.shadowBlur = 14;
-    ctx.fillStyle = '#c1203e'; rr(x - w / 2, y - h / 2, w, h, 5); ctx.fill(); ctx.shadowBlur = 0;
-    ctx.save(); rr(x - w / 2, y - h / 2, w, h, 5); ctx.clip(); ctx.fillStyle = '#2a0710';
-    for (let i = -h; i < w + h; i += 16) { ctx.beginPath(); ctx.moveTo(x - w / 2 + i, y + h / 2); ctx.lineTo(x - w / 2 + i + 8, y + h / 2); ctx.lineTo(x - w / 2 + i + 8 + h, y - h / 2); ctx.lineTo(x - w / 2 + i + h, y - h / 2); ctx.fill(); }
-    ctx.restore(); ctx.restore(); return;
+    const w = c.w, h = c.h;
+    ctx.strokeStyle = C_DN; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(x, y - h / 2 - wu); ctx.lineTo(x, y + h / 2 + wd); ctx.stroke();
+    ctx.fillStyle = C_DN; ctx.fillRect(Math.round(x - w / 2), Math.round(y - h / 2), w, h);
+    ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fillRect(Math.round(x - w / 2), Math.round(y), w, Math.max(1, h / 2));
+    text('RUG', x, y + 4, 11, '#fff5f5', 'center', 800, false);
+    return;
   }
-  const green = c.type === 'g' || c.type === 'whale', col = green ? GREEN : RED, dark = green ? '#0b8f5e' : '#a3122f';
-  const w = c.w, h = c.h, big = c.type === 'whale';
-  ctx.save(); ctx.shadowColor = big ? GOLD : col; ctx.shadowBlur = big ? 22 : 12;
-  ctx.fillStyle = col; ctx.fillRect(x - 1.5, y - h / 2 - 14, 3, h + 28);               // wick
-  const g = ctx.createLinearGradient(x - w / 2, 0, x + w / 2, 0); g.addColorStop(0, dark); g.addColorStop(0.35, col); g.addColorStop(1, dark);
-  ctx.fillStyle = g; rr(x - w / 2, y - h / 2, w, h, 4); ctx.fill(); ctx.shadowBlur = 0;
-  ctx.fillStyle = 'rgba(255,255,255,0.28)'; ctx.fillRect(x - w / 2 + 3, y - h / 2 + 3, 3, h - 6);
-  if (big) { ctx.strokeStyle = GOLD; ctx.lineWidth = 2.5; rr(x - w / 2, y - h / 2, w, h, 5); ctx.stroke();
-    ctx.fillStyle = GOLD; ctx.font = '800 15px system-ui,sans-serif'; ctx.textAlign = 'center'; ctx.fillText('★', x, y + 5); }
-  else if (!green) { ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x - 4, y - 5); ctx.lineTo(x + 4, y + 3); ctx.moveTo(x + 4, y - 5); ctx.lineTo(x - 4, y + 3); ctx.stroke(); }
-  ctx.restore();
+  const whale = c.type === 'whale', green = c.type === 'g' || whale;
+  const col = whale ? C_WHALE : (green ? C_UP : C_DN);
+  const w = c.w, h = Math.max(1, c.h);
+  ctx.strokeStyle = col; ctx.lineWidth = whale ? 1.5 : 1.25;
+  ctx.beginPath(); ctx.moveTo(x, y - h / 2 - wu); ctx.lineTo(x, y + h / 2 + wd); ctx.stroke();
+  ctx.fillStyle = col;
+  ctx.fillRect(Math.round(x - w / 2), Math.round(y - h / 2), w, h);
+  if (whale) {
+    ctx.strokeStyle = '#fff3c4'; ctx.lineWidth = 1.25;
+    ctx.strokeRect(Math.round(x - w / 2) + 0.5, Math.round(y - h / 2) + 0.5, w - 1, h - 1);
+    text('★', x, y + 5, 14, '#3a2a00', 'center', 800, false);
+  }
 }
+
 function drawPlayer() {
   if (G.invuln > 0 && Math.floor(time * 20) % 2 === 0 && !G.shield) return;
   const x = G.px, y = PY; ctx.save(); ctx.translate(x, y); ctx.rotate(clamp(G.vx * 0.0007, -0.35, 0.35));
@@ -711,7 +839,7 @@ const inRect = (r, x, y) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y +
 
 /* ───────── betting screen ───────── */
 const BL = (() => {
-  const L = { slider: { x: 40, y: 272, w: 280 }, steps: [], chips: [], start: { x: W / 2 - 120, y: 462, w: 240, h: 52 }, coins: coinChipBoxes(530, 64, 24) };
+  const L = { slider: { x: 40, y: 272, w: 280 }, steps: [], chips: [], start: { x: W / 2 - 120, y: 462, w: 240, h: 52 }, market: { x: 20, y: 80, w: 320, h: 22 } };
   const sv = [-100, -10, -1, 1, 10, 100], sw = 48, sg = 6, sx0 = (W - (6 * sw + 5 * sg)) / 2;
   sv.forEach((v, i) => L.steps.push({ v, x: sx0 + i * (sw + sg), y: 292, w: sw, h: 28 }));
   const cl = [['10%', 0.1], ['25%', 0.25], ['50%', 0.5], ['ALL IN', 1]], cw = 74, cg = 8, cx0 = (W - (4 * cw + 3 * cg)) / 2;
@@ -721,7 +849,7 @@ const BL = (() => {
 function betPointer(x, y, down) {
   if (down) {
     if (inRect(BL.start, x, y)) { startRound(); return; }
-    const c = hitCoinAt(x, y, BL.coins); if (c) { setCoin(c.id); sfx.chip(); return; }
+    if (inRect(BL.market, x, y)) { enterCoin(); sfx.chip(); return; }
     if (bank.bal <= 0) return;
     for (const s of BL.steps) if (inRect(s, x, y)) { setStake(BET.stake + s.v); sfx.chip(); return; }
     for (const c2 of BL.chips) if (inRect(c2, x, y)) { setStake(Math.max(1, Math.floor(bank.bal * c2.f))); c2.f === 1 ? sfx.allin() : sfx.chip(); return; }
@@ -769,7 +897,8 @@ function drawBet() {
   pill(BL.start, busted ? 'rgba(143,163,217,0.15)' : 'rgba(25,240,160,0.18)', busted ? '#8fa3d9' : GREEN, 2.5);
   text(busted ? 'PRACTICE ROUND' : 'START ROUND', W / 2, 496, 21, busted ? '#cfd8ff' : GREEN, 'center', 800, false);
   ctx.restore();
-  drawCoinChips(BL.coins, null);
+  const mom = FEED.hasMomentum, mcol = !mom ? '#9fb3e8' : FEED.smoothed > 0.02 ? C_UP : FEED.smoothed < -0.02 ? C_DN : '#cfd8ff';
+  text(FEED.coin + '  ' + fmtPrice(FEED.price) + (mom ? '  ' + fmtPct(FEED.smoothed) : '') + '   ·  change market', W / 2, 92, 11, mcol, 'center', 700, false);
   text('+0.04x green · −0.40x red · +0.25x rug dodged · −0.003x/s drain', W / 2, 580, 10, '#6f82b8', 'center', 600, false);
   text('Stake leaves your bankroll when the round starts.', W / 2, 594, 10, '#6f82b8', 'center', 600, false);
   drawTicker(620);
@@ -814,14 +943,58 @@ function drawFx() {
   for (const t of G.texts) { ctx.globalAlpha = clamp(1 - t.t / t.life, 0, 1); text(t.txt, t.x, t.y, t.size * (1 + Math.max(0, 0.3 - t.t) * 1.5), t.col); }
   ctx.globalAlpha = 1;
 }
+
+/* ───────── coin select (every round, before betting) ───────── */
+const CL = (() => {
+  const rows = [], w = 300, h = 86, gap = 10, x = (W - w) / 2, y0 = 156;
+  COIN_ORDER.forEach((id, i) => rows.push({ id, x, y: y0 + i * (h + gap), w, h }));
+  return { rows, go: { x: W / 2 - 130, y: 476, w: 260, h: 52 } };
+})();
+function coinPointer(x, y) {
+  for (const r of CL.rows) if (inRect(r, x, y)) {
+    if (r.id === FEED.coin) { confirmCoin(); return; }
+    setCoin(r.id); sfx.chip(); return;
+  }
+  if (inRect(CL.go, x, y)) confirmCoin();
+}
+function drawCoinSelect() {
+  ctx.fillStyle = 'rgba(4,6,14,0.58)'; ctx.fillRect(0, 0, W, H);
+  text('CHOOSE YOUR MARKET', W / 2, 54, 24, '#fff');
+  text('Points only · no real money · candles follow this live price', W / 2, 74, 11, '#8fa3d9', 'center', 700, false);
+  text('Last pick is selected. One tap continues.', W / 2, 94, 11, '#7f93c9', 'center', 600, false);
+  for (const r of CL.rows) {
+    const on = r.id === FEED.coin, Q = qof(r.id);
+    const pct = quotePct(Q), mom = pct != null;
+    const up = mom && pct > 0.02, dn = mom && pct < -0.02;
+    const col = up ? C_UP : dn ? C_DN : '#cfd8ff';
+    ctx.fillStyle = on ? 'rgba(38,166,154,0.16)' : 'rgba(12,16,30,0.88)';
+    rr(r.x, r.y, r.w, r.h, 10); ctx.fill();
+    ctx.strokeStyle = on ? C_UP : 'rgba(255,255,255,0.16)'; ctx.lineWidth = on ? 2 : 1;
+    rr(r.x, r.y, r.w, r.h, 10); ctx.stroke();
+    text(r.id, r.x + 18, r.y + 38, 26, on ? '#fff' : '#e8eefc', 'left', 800, false);
+    text(Q.price > 0 ? fmtPrice(Q.price) : '—', r.x + r.w - 16, r.y + 34, 18, '#fff', 'right', 700, false);
+    const arrow = !mom ? '—' : up ? '▲ ' : dn ? '▼ ' : '▬ ';
+    text(mom ? arrow + fmtPct(pct) : '—', r.x + r.w - 16, r.y + 58, 13, col, 'right', 800, false);
+    text(on ? 'SELECTED' : 'TAP TO SELECT', r.x + 18, r.y + 62, 10, on ? C_UP : '#7f93c9', 'left', 700, false);
+  }
+  const pulse = 1 + Math.sin(time * 4) * 0.03;
+  ctx.save(); ctx.translate(W / 2, CL.go.y + CL.go.h / 2); ctx.scale(pulse, pulse); ctx.translate(-W / 2, -(CL.go.y + CL.go.h / 2));
+  pill(CL.go, 'rgba(25,240,160,0.18)', GREEN, 2.5);
+  text('CONTINUE WITH ' + FEED.coin, W / 2, CL.go.y + 34, 18, GREEN, 'center', 800, false);
+  ctx.restore();
+  text(bank.bal > 0 ? 'BANKROLL  ' + fmt(bank.bal) + ' pts' : 'BUSTED · practice rounds still pick a market', W / 2, 548, 13, bank.bal > 0 ? GOLD : RED, 'center', 700, false);
+  text('resets in ' + fmtClock(msToReset()) + '  (00:00 UTC)', W / 2, 566, 10, '#7f93c9', 'center', 700, false);
+  drawTicker(620);
+}
+
 function drawTitle() {
   text('PUMP', W / 2, 168, 64, GREEN); text('& DODGE', W / 2, 226, 46, '#fff');
   text("Catch green. Dodge red. Don't get rugged.", W / 2, 258, 14, '#9fb3e8', 'center', 600, false);
-  drawTicker(292);
-  drawCoinChips(coinChipBoxes(), 'Candles follow this live price.');
+  drawTicker(300);
   const pulse = 1 + Math.sin(time * 4) * 0.05;
-  ctx.save(); ctx.translate(W / 2, 470); ctx.scale(pulse, pulse); ctx.fillStyle = 'rgba(25,240,160,0.15)'; rr(-110, -28, 220, 56, 28); ctx.fill();
-  ctx.strokeStyle = GREEN; ctx.lineWidth = 2.5; rr(-110, -28, 220, 56, 28); ctx.stroke(); text('PLACE YOUR WAGER', 0, 8, 19, GREEN, 'center', 800, false); ctx.restore();
+  ctx.save(); ctx.translate(W / 2, 400); ctx.scale(pulse, pulse); ctx.fillStyle = 'rgba(25,240,160,0.15)'; rr(-110, -28, 220, 56, 28); ctx.fill();
+  ctx.strokeStyle = GREEN; ctx.lineWidth = 2.5; rr(-110, -28, 220, 56, 28); ctx.stroke(); text('CHOOSE MARKET', 0, 8, 19, GREEN, 'center', 800, false); ctx.restore();
+  text('BTC, ETH or SOL  ·  then place your wager', W / 2, 448, 12, '#7f93c9', 'center', 600, false);
   text('drag / ← → to move   ·   M = mute   ·   P = pause', W / 2, 522, 12, '#7f93c9', 'center', 600, false);
   text(bank.bal > 0 ? 'BANKROLL  ' + fmt(bank.bal) + ' pts' : 'BUSTED FOR TODAY', W / 2, 554, 18, bank.bal > 0 ? GOLD : RED);
   text('daily bankroll resets in ' + fmtClock(msToReset()) + ' (00:00 UTC)', W / 2, 572, 10, '#7f93c9', 'center', 600, false);
@@ -869,7 +1042,7 @@ function frame(now) {
   if (time - lastDayCheck > 0.5) { lastDayCheck = time; try { checkDay(); } catch (e) {} }
   if (PF.statusT > 0) PF.statusT -= dt;
   if (state === 'play') update(dt);
-  else if (state === 'title' || state === 'bet') { demoUpdate(dt); }
+  else if (state === 'title' || state === 'bet' || state === 'coin') { demoUpdate(dt); }
   else if (state === 'over') { overT += dt; G.shake = Math.max(0, G.shake - dt * 40); G.flash = Math.max(0, G.flash - dt * 1.6); G.cands.forEach(c => c.y += speed() * dt * 0.15); }
   if (state !== 'pause') updateFx(dt);
   const sp = state === 'pause' ? 0 : (state === 'over' ? 60 : speed());
@@ -883,7 +1056,7 @@ function frame(now) {
   // vignette
   const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, H * 0.75); v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,0.45)'); ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
   if (state === 'play' || state === 'pause') drawHUD();
-  if (state === 'title') drawTitle(); else if (state === 'bet') drawBet(); else if (state === 'over') drawOver(); else if (state === 'pause') drawPause();
+  if (state === 'title') drawTitle(); else if (state === 'coin') drawCoinSelect(); else if (state === 'bet') drawBet(); else if (state === 'over') drawOver(); else if (state === 'pause') drawPause();
 }
 // title screen: falling candles only
 let demoT = 0;
@@ -900,17 +1073,14 @@ function hitCoinAt(x, y, boxes) { return (boxes || coinChipBoxes()).find(b => x 
 let drag = null;
 function tapAction() {
   audioInit();
-  if (state === 'title') enterBet();
-  else if (state === 'over' && overT > 0.4) enterBet();
+  if (state === 'title') enterCoin();
+  else if (state === 'over' && overT > 0.4) enterCoin();
   else if (state === 'pause') togglePause();
 }
 cv.addEventListener('pointerdown', e => {
   e.preventDefault(); cv.setPointerCapture && cv.setPointerCapture(e.pointerId); audioInit();
   const x = toLogicalX(e), y = toLogicalY(e);
-  if (state === 'title') {
-    const hit = hitCoinAt(x, y);
-    if (hit) { setCoin(hit.id); return; }
-  }
+  if (state === 'coin') { coinPointer(x, y); return; }
   if (state === 'bet') { betPointer(x, y, true); return; }
   if (state === 'play' && inRect(CASH_R, x, y)) { cashPress(); return; }
   drag = { id: e.pointerId, x0: x, p0: G.px, type: e.pointerType };
@@ -934,14 +1104,16 @@ addEventListener('keydown', e => {
     if (k === 'arrowleft') { setStake(BET.stake - 10); return; } if (k === 'arrowright') { setStake(BET.stake + 10); return; }
     if (k === 'arrowdown') { setStake(BET.stake - 100); return; } if (k === 'arrowup') { setStake(BET.stake + 100); return; }
     if (k === 'enter' || k === ' ') { if (!e.repeat) startRound(); return; }
+    if (k === 'escape') { enterCoin(); return; }
+  }
+  if (state === 'coin') {
+    if (k === 'arrowleft' || k === 'a' || k === 'arrowup') { setCoin(COIN_ORDER[(COIN_ORDER.indexOf(FEED.coin) + 2) % 3]); return; }
+    if (k === 'arrowright' || k === 'd' || k === 'arrowdown') { setCoin(COIN_ORDER[(COIN_ORDER.indexOf(FEED.coin) + 1) % 3]); return; }
+    if (k === '1') setCoin('BTC'); if (k === '2') setCoin('ETH'); if (k === '3') setCoin('SOL');
+    if (k === 'enter' || k === ' ') { if (!e.repeat) confirmCoin(); return; }
     if (k === 'escape') { state = 'title'; return; }
   }
   if (state === 'play' && k === 'c' && !e.repeat) { cashPress(); return; }
-  if (state === 'title') {
-    if (k === 'arrowleft' || k === 'a') { setCoin(COIN_ORDER[(COIN_ORDER.indexOf(FEED.coin) + 2) % 3]); return; }
-    if (k === 'arrowright' || k === 'd') { setCoin(COIN_ORDER[(COIN_ORDER.indexOf(FEED.coin) + 1) % 3]); return; }
-    if (k === '1') setCoin('BTC'); if (k === '2') setCoin('ETH'); if (k === '3') setCoin('SOL');
-  }
   if (k === 'arrowleft' || k === 'a') keys.l = true; if (k === 'arrowright' || k === 'd') keys.r = true;
   if (e.repeat) return;
   if (k === ' ' || k === 'enter') tapAction();
@@ -958,8 +1130,8 @@ addEventListener('blur', () => { if (state === 'play') togglePause(); });
 window.__pd = {
   get state() { return state; }, get G() { return G; }, PF, startRun, W, H, PY,
   skip(t) { G.t += t; }, setBest(v) { best = v; },
-  FEED, pRed, baseRed, setCoin, coinChipBoxes, feedApplyPrice, feedMock, feedGoOffline, LIVE_MARKER,
-  get bank() { return bank; }, BET, BL, CASH_R, enterBet, startRound, endRound, cashOut, cashPress, checkDay, switchIdentity, setStake, addMult, hash53, bankSave, bankLoad,
+  FEED, pRed, baseRed, setCoin, coinChipBoxes, feedApplyPrice, feedMock, feedGoOffline, LIVE_MARKER, PRO_MARKER, qof,
+  get bank() { return bank; }, BET, BL, CL, CASH_R, enterCoin, confirmCoin, enterBet, startRound, endRound, cashOut, cashPress, checkDay, switchIdentity, setStake, addMult, hash53, bankSave, bankLoad,
   setClock(ms) { clockOffset = ms; }, msToReset, utcDay, fmt, bankKey,
   consts: { START_BANK, BANK_CAP, M_START, M_CAP, M_GREEN, M_WHALE, M_RED, M_RUG, M_CLOSE, M_BULLSTART, M_DRAIN }
 };

@@ -57,10 +57,12 @@ function rising(pct, base = 100, span = 45000) {
     await page.screenshot({ path: path.join(shots, 'live-phone-title-btc.png') });
   }
 
-  // coin picker: click ETH, must stay on title
+  // coin picker lives on the coin-select screen (every round)
+  await page.evaluate(() => window.__pd.enterCoin());
+  await page.waitForTimeout(200);
   const clickChip = async (id) => {
     const info = await page.evaluate((id) => {
-      const b = window.__pd.coinChipBoxes().find(c => c.id === id);
+      const b = window.__pd.CL.rows.find(c => c.id === id);
       const r = document.getElementById('c').getBoundingClientRect();
       return { x: r.left + (b.x + b.w / 2) / 360 * r.width, y: r.top + (b.y + b.h / 2) / 640 * r.height };
     }, id);

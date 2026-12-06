@@ -52,8 +52,14 @@ const S = (page, fn) => page.evaluate(fn);
   ok('anonymous local id used without SDK', /^anon-/.test(st.id), st.id);
   ok('time-to-reset is within a day', st.reset > 0 && st.reset <= 86400000, st.reset);
   await page.screenshot({ path: path.join(shots, 'wager-1-title.png') });
-  await clickLogical(page, 180, 470); await page.waitForTimeout(250);
-  ok('tapping PLACE YOUR WAGER opens the betting screen', (await S(page, () => window.__pd.state)) === 'bet');
+  await clickLogical(page, 180, 400); await page.waitForTimeout(250);
+  ok('tapping CHOOSE MARKET opens the coin select screen', (await S(page, () => window.__pd.state)) === 'coin');
+  ok('last coin is preselected (BTC by default)', (await S(page, () => window.__pd.FEED.coin)) === 'BTC');
+  await page.screenshot({ path: path.join(shots, 'pro-1-coin-select.png') });
+  const go = await S(page, () => { const g = window.__pd.CL.go; return { x: g.x + g.w / 2, y: g.y + g.h / 2 }; });
+  await clickLogical(page, go.x, go.y); await page.waitForTimeout(250);
+  ok('one tap CONTINUE opens the betting screen', (await S(page, () => window.__pd.state)) === 'bet');
+  ok('feed stays on the last coin after continue', (await S(page, () => window.__pd.FEED.coin)) === 'BTC');
   // chips
   const chip = async (label) => { const c = await S(page, () => window.__pd.BL.chips.map(c => ({ l: c.l, x: c.x + c.w / 2, y: c.y + c.h / 2 }))); const t = c.find(c => c.l === label); await clickLogical(page, t.x, t.y); await page.waitForTimeout(80); return S(page, () => window.__pd.BET.stake); };
   ok('25% chip = 250', (await chip('25%')) === 250);
@@ -99,6 +105,31 @@ const S = (page, fn) => page.evaluate(fn);
   ok('payout = floor(stake × multiplier) credited', st.payout === Math.floor(250 * (await S(page, () => window.__pd.G.final))) && st.bal === before + st.payout, { before, st });
   await page.waitForTimeout(900); await page.screenshot({ path: path.join(shots, 'wager-4-result.png') });
 
+  const openCoin = async () => { await page.keyboard.press('Enter'); await page.waitForTimeout(280); return S(page, () => ({ st: window.__pd.state, coin: window.__pd.FEED.coin })); };
+  const clickRow = async (id) => {
+    const r = await page.evaluate((id) => { const b = window.__pd.CL.rows.find(r => r.id === id); return { x: b.x + b.w / 2, y: b.y + b.h / 2 }; }, id);
+    await clickLogical(page, r.x, r.y); await page.waitForTimeout(200);
+  };
+  const continueCoin = async () => {
+    const g = await S(page, () => { const g = window.__pd.CL.go; return { x: g.x + g.w / 2, y: g.y + g.h / 2 }; });
+    await clickLogical(page, g.x, g.y); await page.waitForTimeout(250);
+  };
+  let fl = await openCoin();
+  ok('second round starts on the coin select (not betting)', fl.st === 'coin', fl);
+  ok('previous coin still preselected', fl.coin === 'BTC', fl);
+  await clickRow('ETH');
+  fl = await S(page, () => ({ st: window.__pd.state, coin: window.__pd.FEED.coin, stored: localStorage.getItem('pumpdodge_coin_v1') }));
+  ok('switching coins changes the feed symbol', fl.st === 'coin' && fl.coin === 'ETH' && fl.stored === 'ETH', fl);
+  await continueCoin();
+  fl = await S(page, () => ({ st: window.__pd.state, coin: window.__pd.FEED.coin }));
+  ok('after continue, betting opens on the new coin', fl.st === 'bet' && fl.coin === 'ETH', fl);
+  await S(page, () => { window.__pd.setStake(100); window.__pd.startRound(); window.__pd.G.rm = 1.1; window.__pd.endRound('cash'); });
+  await page.waitForTimeout(400);
+  fl = await openCoin();
+  ok('third round also starts on the coin select', fl.st === 'coin' && fl.coin === 'ETH', fl);
+  await continueCoin();
+  ok('third-round continue opens betting again', (await S(page, () => window.__pd.state)) === 'bet');
+
   // helper: run one deterministic staked round
   const round = async (stake, rm, reason = 'dead') => {
     await S(page, () => window.__pd.enterBet()); await page.evaluate((s) => window.__pd.setStake(s), stake); await page.evaluate(() => window.__pd.startRound());
@@ -129,7 +160,9 @@ const S = (page, fn) => page.evaluate(fn);
   ok('all-in at 0.00x busts the bankroll to 0', allin.bal === 0, allin);
   await page.waitForTimeout(900); await page.screenshot({ path: path.join(shots, 'wager-5-bust-result.png') });
   await page.keyboard.press('Enter'); await page.waitForTimeout(300);
-  ok('after bust, NEXT opens betting in practice mode', (await S(page, () => window.__pd.state)) === 'bet');
+  ok('after bust, NEXT opens the coin select', (await S(page, () => window.__pd.state)) === 'coin');
+  await page.keyboard.press('Enter'); await page.waitForTimeout(300);
+  ok('after coin confirm, betting is in practice mode', (await S(page, () => window.__pd.state)) === 'bet');
   await page.screenshot({ path: path.join(shots, 'wager-6-busted-betting.png') });
   await page.keyboard.press('Enter'); await page.waitForTimeout(300);
   st = await S(page, () => ({ st: window.__pd.state, practice: window.__pd.G.practice, stake: window.__pd.G.stake, bal: window.__pd.bank.bal }));
@@ -184,10 +217,18 @@ const S = (page, fn) => page.evaluate(fn);
   for (const sc of [{ n: 'phone', vp: { width: 393, height: 852 }, q: '' }, { n: 'phone-dashboard', vp: { width: 393, height: 852 }, q: '?inDashboard=true' }, { n: 'desktop', vp: { width: 1280, height: 800 }, q: '' }]) {
     ({ ctx, page } = await mk(browser, { vp: sc.vp, tag: 'F-' + sc.n, mobile: sc.vp.width < 800 }));
     await page.goto(url + sc.q); await page.evaluate(() => localStorage.clear()); await page.reload(); await page.waitForTimeout(600);
-    await page.evaluate(() => window.__pd.enterBet()); await page.waitForTimeout(250);
+    await page.evaluate(() => window.__pd.enterCoin()); await page.waitForTimeout(250);
+    await page.screenshot({ path: path.join(shots, 'pro-1-coin-select-' + sc.n + '.png') });
+    await page.evaluate(() => window.__pd.confirmCoin()); await page.waitForTimeout(250);
     await page.screenshot({ path: path.join(shots, 'wager-8-betting-' + sc.n + '.png') });
+    await page.screenshot({ path: path.join(shots, 'pro-2-betting-' + sc.n + '.png') });
     lay[sc.n] = await S(page, () => { const r = document.getElementById('c').getBoundingClientRect(); return { canvas: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)], spacer: Math.round(document.getElementById('topSpacer').getBoundingClientRect().height), overflow: document.documentElement.scrollHeight > innerHeight }; });
-    if (sc.n === 'desktop') { await page.evaluate(() => { window.__pd.setStake(100); window.__pd.startRound(); }); await page.waitForTimeout(1500); await page.screenshot({ path: path.join(shots, 'wager-9-play-desktop.png') }); }
+    if (sc.n === 'desktop' || sc.n === 'phone') {
+      await page.evaluate(() => { window.__pd.setStake(100); window.__pd.startRound(); });
+      await page.waitForTimeout(1800);
+      await page.screenshot({ path: path.join(shots, 'pro-3-play-' + sc.n + '.png') });
+      if (sc.n === 'desktop') await page.screenshot({ path: path.join(shots, 'wager-9-play-desktop.png') });
+    }
     await ctx.close();
   }
   ok('no overflow at 393x852 / 1280x800, spacer 90px in dashboard', !lay.phone.overflow && !lay.desktop.overflow && !lay['phone-dashboard'].overflow && lay['phone-dashboard'].spacer === 90, lay);
