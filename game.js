@@ -7,6 +7,7 @@ const W = 360, H = 640;           // logical portrait resolution
 const COLS = 6, CW = W / COLS;
 const PY = 548, PR = 15;          // player y and radius
 const GREEN = '#19f0a0', RED = '#ff3b5c', GOLD = '#ffd24a', CYAN = '#5be7ff';
+const TIME_LIMIT = 180;   // seconds: "market close" — hard cap so every session is 1–3 minutes
 const LS_BEST = 'pumpdodge_best_v1';
 
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -169,7 +170,7 @@ const level = () => Math.floor(G.t / 12);
 const speed = () => Math.min(630, 250 + G.t * 2.3) + (G.bull > 0 ? 70 : 0);
 const rowInterval = () => Math.max(0.27, 0.8 - G.t * 0.0045);
 const pRed = () => clamp(0.28 + G.t * 0.0028, 0.28, 0.62);
-const mult = () => Math.min(8, 1 + Math.floor(G.streak / 5)) * (G.bull > 0 ? 2 : 1);
+const mult = () => Math.min(6, 1 + Math.floor(G.streak / 5)) * (G.bull > 0 ? 2 : 1);
 
 function startRun() {
   audioInit(); G = newGame(); state = 'play'; newBest = false; A.musicOn = true; A.nextT = 0;
@@ -233,8 +234,8 @@ function hit(c) {
   burst(G.px, PY, GOLD, 16, 220);
   if (G.lives <= 0) gameOver();
 }
-function gameOver() {
-  state = 'over'; overT = 0; A.musicOn = false; sfx.over();
+function gameOver(closed) {
+  state = 'over'; overT = 0; G.closed = !!closed; G.bannerT = 0; G.rugWarn = 0; A.musicOn = false; sfx.over();
   if (G.score > best) { best = G.score; newBest = true; localStorage.setItem(LS_BEST, String(best)); setTimeout(sfx.best, 900); }
   if (PF.ogp) { PF.unsaved = Math.max(PF.unsaved, G.score); setTimeout(flushScore, 900); }
 }
@@ -243,14 +244,15 @@ function collect(c) {
   if (c.type === 'dia') { G.shield = true; sfx.gem(); burst(c.x, c.y, CYAN, 20, 200); floatText('DIAMOND HANDS', c.x, c.y - 20, CYAN, 15); flash(CYAN, 0.15); return; }
   G.streak++; G.caught++; G.bestStreak = Math.max(G.bestStreak, G.streak);
   const m = mult();
-  if (c.type === 'whale') { addScore(60 * m, c.x, c.y - 20, GOLD, 'WHALE'); sfx.whale(); burst(c.x, c.y, GOLD, 30, 280, 0.8, 4); shake(6); flash(GOLD, 0.15); }
-  else { addScore(10 * m, c.x, c.y - 16, GREEN); sfx.catch(G.streak - 1); burst(c.x, c.y, GREEN, 10, 150); }
+  if (c.type === 'whale') { addScore(25 * m, c.x, c.y - 20, GOLD, 'WHALE'); sfx.whale(); burst(c.x, c.y, GOLD, 30, 280, 0.8, 4); shake(6); flash(GOLD, 0.15); }
+  else { addScore(5 * m, c.x, c.y - 16, GREEN); sfx.catch(G.streak - 1); burst(c.x, c.y, GREEN, 10, 150); }
   if (G.streak > 0 && G.streak % 5 === 0) { floatText('x' + mult(), G.px, PY - 56, GOLD, 22); shake(3); }
   if (G.streak >= G.bullNext && G.bull <= 0) { G.bull = 8; G.bullNext += 25; G.bullCount++; banner('BULL RUN!  2x', 1.4); sfx.bull(); flash(GREEN, 0.3); shake(8);
     for (const k of G.cands) if (k.type === 'r') { k.type = 'g'; k.bullG = true; burst(k.x, k.y, GREEN, 6, 120); } }
 }
 function update(dt) {
   G.t += dt;
+  if (G.t >= TIME_LIMIT) { G.t = TIME_LIMIT; gameOver(true); return; }
   if (G.hitstop > 0) { G.hitstop -= dt; dt = 0; }
   const sp = speed();
   // player
@@ -277,12 +279,12 @@ function update(dt) {
     if (!c.dead && dx < hw && dy < (c.type === 'dia' ? c.h / 2 + PR : (c.type === 'rug' ? c.h / 2 + PR * 0.6 : c.h / 2 + PR * 0.6))) {
       if (green) collect(c); else if (c.type !== 'whale') hit(c);
     } else if (!c.dead && !green && !c.near && dx < hw + 11 && dx >= hw && dy < c.h / 2 + PR) {
-      c.near = true; G.dodged++; const m = mult(); addScore(5 * m, c.x, PY - 30, '#ffb3c1', 'CLOSE'); sfx.near();
+      c.near = true; G.dodged++; const m = mult(); addScore(3 * m, c.x, PY - 30, '#ffb3c1', 'CLOSE'); sfx.near();
     }
     if (!c.dead && c.y > PY + 60 && !c.passed) {
       c.passed = true;
       if (c.type === 'g' && !c.bullG && G.bull <= 0 && c.y > PY + 60) { if (G.streak >= 3) { floatText('MISS -2', c.x, PY + 30, '#ffffffaa', 12); sfx.miss(); } G.streak = Math.max(0, G.streak - 2); }
-      if (c.type === 'rug' && G.rugPending) { G.rugPending = false; G.rugs++; addScore(50 * mult(), W / 2, PY - 70, GOLD, 'RUG DODGED'); sfx.rugDodged(); burst(W / 2, PY, GOLD, 24, 240); shake(4); }
+      if (c.type === 'rug' && G.rugPending) { G.rugPending = false; G.rugs++; addScore(30 * mult(), W / 2, PY - 70, GOLD, 'RUG DODGED'); sfx.rugDodged(); burst(W / 2, PY, GOLD, 24, 240); shake(4); }
     }
     if (c.y > H + 120) c.dead = true;
   }
@@ -381,15 +383,17 @@ function text(t, x, y, size, col, align = 'center', weight = 800, stroke = true)
   ctx.fillStyle = col; ctx.fillText(t, x, y);
 }
 function drawHUD() {
+  ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fillRect(0, 0, W, 3); ctx.fillStyle = G.t > TIME_LIMIT - 30 ? GOLD : GREEN; ctx.fillRect(0, 0, W * clamp(G.t / TIME_LIMIT, 0, 1), 3);
+  if (state === 'play' && G.t > TIME_LIMIT - 30) text('MARKET CLOSES IN ' + Math.ceil(TIME_LIMIT - G.t) + 's', W / 2, 628, 12, GOLD, 'center', 800, true);
   text(String(Math.floor(G.score)).replace(/\B(?=(\d{3})+(?!\d))/g, ','), W / 2, 52, 40, '#fff');
   text('BEST ' + best, W / 2, 72, 12, '#8fa3d9', 'center', 700, false);
   for (let i = 0; i < 3; i++) heart(18 + i * 22, 24, 1.15, i < G.lives);
   if (G.shield) { ctx.fillStyle = CYAN; ctx.beginPath(); ctx.moveTo(18, 41); ctx.lineTo(28, 46); ctx.lineTo(18, 58); ctx.lineTo(8, 46); ctx.closePath(); ctx.fill(); }
   const m = mult();
-  text('x' + m, W - 52, 50, 30, m >= 8 ? GOLD : m > 1 ? GREEN : '#cfd8ff', 'right');
+  text('x' + m, W - 52, 50, 30, m >= 6 ? GOLD : m > 1 ? GREEN : '#cfd8ff', 'right');
   // streak bar toward next multiplier tier
   const into = (G.streak % 5) / 5; ctx.fillStyle = 'rgba(255,255,255,0.12)'; rr(W - 112, 58, 60, 6, 3); ctx.fill();
-  ctx.fillStyle = GREEN; rr(W - 112, 58, 60 * (mult() >= 8 && G.bull <= 0 ? 1 : into), 6, 3); ctx.fill();
+  ctx.fillStyle = GREEN; rr(W - 112, 58, 60 * (mult() >= 6 && G.bull <= 0 ? 1 : into), 6, 3); ctx.fill();
   text('STREAK ' + G.streak, W - 52, 78, 11, '#8fa3d9', 'right', 700, false);
   if (G.bull > 0) { ctx.fillStyle = 'rgba(25,240,160,0.2)'; rr(60, 86, W - 120, 8, 4); ctx.fill(); ctx.fillStyle = GREEN; rr(60, 86, (W - 120) * (G.bull / 8), 8, 4); ctx.fill(); text('BULL RUN', W / 2, 112, 12, GREEN, 'center', 800, false); }
   if (G.rugWarn > 0) {
@@ -423,7 +427,7 @@ function drawTitle() {
 function drawOver() {
   const k = clamp(overT / 0.35, 0, 1); ctx.fillStyle = 'rgba(4,6,14,' + (0.72 * k) + ')'; ctx.fillRect(0, 0, W, H);
   ctx.save(); ctx.globalAlpha = k; ctx.translate(0, (1 - k) * 30);
-  text('RUGGED', W / 2, 150, 54, RED);
+  if (G.closed) text('MARKET CLOSED', W / 2, 150, 42, GOLD); else text('RUGGED', W / 2, 150, 54, RED);
   text(String(G.score).replace(/\B(?=(\d{3})+(?!\d))/g, ','), W / 2, 240, 64, '#fff');
   text(newBest ? '★ NEW BEST ★' : 'BEST ' + best, W / 2, 272, 18, newBest ? GOLD : '#9fb3e8');
   const rows = [['Survived', Math.floor(G.t) + 's'], ['Green candles', G.caught], ['Best streak', G.bestStreak], ['Close calls', G.dodged], ['Rugs dodged', G.rugs], ['Bull runs', G.bullCount]];

@@ -4,3 +4,4 @@ tests/run.log
 tests/last-results.json
 docs-notes/
 screenshots-review/
+tests/*.log

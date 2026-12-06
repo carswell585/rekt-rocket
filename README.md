@@ -8,11 +8,11 @@ No build step, no assets, no libraries: `index.html` + `game.js` + `config.js`. 
 ## Play
 Drag (touch) / move mouse / `← →` or `A D` · `Space`/tap = start & instant retry · `P` pause · `M` mute
 
-* Green candle = points × multiplier. Every 5-streak raises the multiplier (max x8). Missing a green costs 2 streak.
+* Green candle = points × multiplier. Every 5-streak raises the multiplier (max x6). Missing a green costs 2 streak.
 * Red candle = lose a heart (3 hearts), streak resets. Near-misses ("CLOSE") give bonus points.
 * Diamond = one-hit shield. Gold star whale = 6× candle. 25-streak = **BULL RUN** (8 s, reds turn green, 2× score, +1 life after).
 * Every ~16–22 s a **RUG PULL** wall drops with a telegraphed safe lane; dodge it for a bonus.
-* Difficulty ramps continuously (speed, density, narrower gaps), so runs end in about 1–3 minutes.
+* Difficulty ramps continuously (speed, density, narrower gaps) and the **market closes at 3:00**, so every session is 1–3 minutes.
 
 ## play.fun integration (code is wired, config is empty)
 Without a game ID the game runs in **practice mode**: the SDK is never loaded and nothing is sent anywhere.
@@ -20,7 +20,7 @@ Without a game ID the game runs in **practice mode**: the SDK is never loaded an
 Flow once registered:
 1. Host the game (GitHub Pages: `https://<user>.github.io/<repo>/`).
 2. On play.fun, create the game with that URL (portrait, platform `web`). Suggested anti-cheat limits (skill-based game):
-   `maxScorePerSession` ≈ 6000–8000, `maxSessionsPerDay` 5–10, `maxCumulativePointsPerDay` ≈ 10000 (tune after watching real scores).
+   `maxScorePerSession` ≈ 75000 (a flawless bot scores ~68k at the 3:00 market close; real players score far less — tighten after watching real data), `maxSessionsPerDay` 5–10, `maxCumulativePointsPerDay` ≈ 10000 (tune after watching real scores).
 3. Put your **public creator API key** in `<meta name="x-ogp-key">` in `index.html` (or `PLAYFUN_API_KEY` in `config.js`). Never a secret key.
 4. Put the **Game UUID** in `PLAYFUN_GAME_ID` in `config.js` (or rely on play.fun passing `?gameId=` in the iframe URL).
 5. Push; wait 1–3 min for Pages; `curl -s <pages-url> | grep <marker>`.
