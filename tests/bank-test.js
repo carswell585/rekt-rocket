@@ -1,0 +1,215 @@
+// Bankroll / wager tests. Run: node bank-test.js   (serves ../ locally, no real network needed except the live price feed, which may be blocked)
+const { chromium } = require('playwright');
+const http = require('http'), fs = require('fs'), path = require('path');
+const root = path.resolve(__dirname, '..'), shots = path.join(root, 'screenshots-review');
+fs.mkdirSync(shots, { recursive: true });
+const mime = { '.html': 'text/html', '.js': 'text/javascript' };
+const srv = http.createServer((q, r) => { const u = q.url.split('?')[0]; const f = path.join(root, u === '/' ? 'index.html' : u);
+  fs.readFile(f, (e, d) => { if (e) { r.writeHead(404); r.end(); } else { r.writeHead(200, { 'content-type': mime[path.extname(f)] || 'text/plain' }); r.end(d); } }); });
+const checks = []; const errors = [];
+const ok = (name, cond, detail) => { checks.push({ name, pass: !!cond, detail }); console.log((cond ? 'PASS ' : 'FAIL ') + name + (detail !== undefined ? '  ' + JSON.stringify(detail) : '')); };
+const BOT = (mode) => {
+  setInterval(() => {
+    const pd = window.__pd, G = pd.G; if (pd.state !== 'play' || mode === 'idle') return;
+    let bestX = G.px, bestS = -1e9;
+    for (let x = 20; x <= 340; x += 4) {
+      let s = -Math.abs(x - G.px) * 0.015;
+      for (const c of G.cands) {
+        const dy = pd.PY - c.y; if (dy < -50 || dy > 330) continue;
+        const dx = Math.abs(c.x - x), wd = c.w / 2 + 15 * 0.78 + 7, green = c.type === 'g' || c.type === 'whale' || c.type === 'dia';
+        if (!green) { if (dx < wd) s -= 400 * (1.2 - dy / 330); else if (dx < wd + 20) s -= 3; }
+        else if (mode === 'full' && dx < 14) s += 6 * (1 - dy / 400);
+        else if (mode === 'dodger' && dx < wd) s -= 2;          // dodger also avoids touching greens
+      }
+      if (s > bestS) { bestS = s; bestX = x; }
+    }
+    G.target = bestX;
+  }, 8);
+};
+async function mk(browser, opts = {}) {
+  const vp = opts.vp || { width: 393, height: 852 }, mobile = opts.mobile !== false && vp.width < 800;
+  const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: mobile ? 2 : 1, hasTouch: mobile, isMobile: mobile });
+  const page = await ctx.newPage();
+  page.on('console', m => { if (m.type() === 'error' && !/ERR_FAILED|ERR_BLOCKED|Failed to load resource/.test(m.text())) errors.push((opts.tag || '') + ' console: ' + m.text()); });
+  page.on('pageerror', e => errors.push((opts.tag || '') + ' pageerror: ' + e.message));
+  if (opts.stub) await page.route('https://sdk.play.fun/**', r => r.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(__dirname, 'sdk-stub.js'), 'utf8') }));
+  return { ctx, page };
+}
+const clickLogical = async (page, x, y) => {
+  const r = await page.evaluate(() => { const b = document.getElementById('c').getBoundingClientRect(); return { l: b.left, t: b.top, w: b.width, h: b.height }; });
+  await page.mouse.click(r.l + x / 360 * r.w, r.t + y / 640 * r.h);
+};
+const S = (page, fn) => page.evaluate(fn);
+(async () => {
+  await new Promise(r => srv.listen(0, r)); const url = 'http://127.0.0.1:' + srv.address().port + '/';
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+
+  // ───────── A. phone: bankroll, betting UI, stake/payout math ─────────
+  let { ctx, page } = await mk(browser, { tag: 'A' });
+  await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload(); await page.waitForTimeout(700);
+  let st = await S(page, () => ({ bal: window.__pd.bank.bal, id: window.__pd.bank.id, day: window.__pd.bank.day, st: window.__pd.state, reset: window.__pd.msToReset() }));
+  ok('new player starts with 1000 points', st.bal === 1000, st);
+  ok('anonymous local id used without SDK', /^anon-/.test(st.id), st.id);
+  ok('time-to-reset is within a day', st.reset > 0 && st.reset <= 86400000, st.reset);
+  await page.screenshot({ path: path.join(shots, 'wager-1-title.png') });
+  await clickLogical(page, 180, 470); await page.waitForTimeout(250);
+  ok('tapping PLACE YOUR WAGER opens the betting screen', (await S(page, () => window.__pd.state)) === 'bet');
+  // chips
+  const chip = async (label) => { const c = await S(page, () => window.__pd.BL.chips.map(c => ({ l: c.l, x: c.x + c.w / 2, y: c.y + c.h / 2 }))); const t = c.find(c => c.l === label); await clickLogical(page, t.x, t.y); await page.waitForTimeout(80); return S(page, () => window.__pd.BET.stake); };
+  ok('25% chip = 250', (await chip('25%')) === 250);
+  ok('10% chip = 100', (await chip('10%')) === 100);
+  ok('50% chip = 500', (await chip('50%')) === 500);
+  ok('ALL IN = 1000', (await chip('ALL IN')) === 1000);
+  const step = async (v) => { const b = await S(page, () => window.__pd.BL.steps.map(b => ({ v: b.v, x: b.x + b.w / 2, y: b.y + b.h / 2 }))); const t = b.find(b => b.v === v); await clickLogical(page, t.x, t.y); await page.waitForTimeout(60); return S(page, () => window.__pd.BET.stake); };
+  ok('−100 step = 900', (await step(-100)) === 900);
+  ok('+1 step = 901', (await step(1)) === 901);
+  ok('+100 beyond bankroll clamps to 1000', (await step(100)) === 1000);
+  await page.keyboard.press('3'); await page.keyboard.press('7');
+  ok('typed custom amount 37', (await S(page, () => window.__pd.BET.stake)) === 37);
+  // slider drag to far right → all in, far left → 1
+  const sl = await S(page, () => window.__pd.BL.slider);
+  await clickLogical(page, sl.x + sl.w, sl.y); await page.waitForTimeout(60);
+  ok('slider far right = bankroll', (await S(page, () => window.__pd.BET.stake)) === 1000);
+  await clickLogical(page, sl.x, sl.y); await page.waitForTimeout(60);
+  ok('slider far left = 1', (await S(page, () => window.__pd.BET.stake)) === 1);
+  await chip('25%'); await page.screenshot({ path: path.join(shots, 'wager-2-betting-250.png') });
+  // start round with stake 250
+  await page.keyboard.press('Enter'); await page.waitForTimeout(300);
+  st = await S(page, () => ({ st: window.__pd.state, bal: window.__pd.bank.bal, stake: window.__pd.G.stake, rm: window.__pd.G.rm, practice: window.__pd.G.practice }));
+  ok('round started, stake deducted up front (1000 → 750)', st.st === 'play' && st.bal === 750 && st.stake === 250 && st.rm > 0.99 && st.rm <= 1 && !st.practice, st);
+  // persisted immediately (closing the tab mid-round forfeits the stake)
+  await page.reload(); await page.waitForTimeout(500);
+  ok('stake stays deducted after a mid-round reload', (await S(page, () => window.__pd.bank.bal)) === 750);
+  // new round: bot plays a bit for the mid-round screenshot
+  await S(page, () => { window.__pd.enterBet(); window.__pd.setStake(250); window.__pd.startRound(); });
+  await page.evaluate(`(${BOT})('full')`); await page.waitForTimeout(7000);
+  await page.screenshot({ path: path.join(shots, 'wager-3-midround.png') });
+  // deterministic payout: set multiplier 1.5 and cash out → floor(250*1.5)=375
+  const before = await S(page, () => window.__pd.bank.bal);
+  const mid = await S(page, () => { const G = window.__pd.G; G.rm = 1.5; G.lives = 3; return { state: window.__pd.state, stake: G.stake }; });
+  await page.mouse.move(0, 0);
+  const cr = await S(page, () => window.__pd.CASH_R); await clickLogical(page, cr.x + cr.w / 2, cr.y + cr.h / 2); await page.waitForTimeout(100);
+  const armed = await S(page, () => ({ st: window.__pd.state, arm: window.__pd.G.cashArm }));
+  ok('first CASH OUT tap only arms (anti-accidental)', armed.st === 'play' && armed.arm > 0, armed);
+  await page.screenshot({ path: path.join(shots, 'wager-3b-cashout-armed.png') });
+  await clickLogical(page, cr.x + cr.w / 2, cr.y + cr.h / 2); await page.waitForTimeout(500);
+  st = await S(page, () => ({ st: window.__pd.state, reason: window.__pd.G.reason, payout: window.__pd.G.payout, net: window.__pd.G.net, bal: window.__pd.bank.bal, peak: window.__pd.bank.peak }));
+  const expectPay = Math.floor(mid.stake * st.payout / mid.stake);       // sanity placeholder
+  ok('second tap cashes out at current multiplier', st.st === 'over' && st.reason === 'cash', st);
+  ok('payout = floor(stake × multiplier) credited', st.payout === Math.floor(250 * (await S(page, () => window.__pd.G.final))) && st.bal === before + st.payout, { before, st });
+  await page.waitForTimeout(900); await page.screenshot({ path: path.join(shots, 'wager-4-result.png') });
+
+  // helper: run one deterministic staked round
+  const round = async (stake, rm, reason = 'dead') => {
+    await S(page, () => window.__pd.enterBet()); await page.evaluate((s) => window.__pd.setStake(s), stake); await page.evaluate(() => window.__pd.startRound());
+    await page.evaluate(({ rm, reason }) => { window.__pd.G.rm = rm; window.__pd.endRound(reason); }, { rm, reason });
+    return S(page, () => ({ payout: window.__pd.G.payout, net: window.__pd.G.net, bal: window.__pd.bank.bal, final: window.__pd.G.final, st: window.__pd.state }));
+  };
+  // fresh bankroll for exact math
+  await S(page, () => { localStorage.clear(); }); await page.reload(); await page.waitForTimeout(400);
+  let r = await round(100, 0.8);   ok('early death at 0.80x returns 80 of 100 (bal 980)', r.payout === 80 && r.bal === 980 && r.net === -20, r);
+  r = await round(333, 1.27);      ok('333 at 1.27x → floor(422.91)=422', r.payout === 422 && r.bal === 980 - 333 + 422, r);
+  r = await round(200, 0);         ok('0.00x loses the stake', r.payout === 0 && r.net === -200, r);
+  const b3 = r.bal;
+  // cap: reach 6x via addMult → auto cash-out reason max
+  await S(page, () => window.__pd.enterBet()); await page.evaluate(() => window.__pd.setStake(100)); await page.evaluate(() => window.__pd.startRound());
+  await page.evaluate(() => { window.__pd.G.rm = 5.95; window.__pd.addMult(0.2, 100, 100, '#fff', 'T'); });
+  st = await S(page, () => ({ st: window.__pd.state, reason: window.__pd.G.reason, final: window.__pd.G.final, payout: window.__pd.G.payout, bal: window.__pd.bank.bal }));
+  ok('multiplier caps at 6.00x and auto-cashes out', st.st === 'over' && st.reason === 'max' && st.final === 6 && st.payout === 600 && st.bal === b3 - 100 + 600, st);
+  // reds subtract: a red hit lowers the multiplier by 0.40
+  await S(page, () => window.__pd.enterBet()); await page.evaluate(() => window.__pd.startRound());
+  const red = await page.evaluate(() => { const G = window.__pd.G; G.rm = 1.2; const c = { type: 'r', x: G.px, y: window.__pd.PY, w: 26, h: 40, passed: false, near: false, seed: 0 }; G.cands.push(c); return G.rm; });
+  await page.waitForTimeout(400);
+  const afterRed = await S(page, () => ({ rm: window.__pd.G.rm, lives: window.__pd.G.lives, st: window.__pd.state }));
+  ok('red candle: −0.40x and a heart', afterRed.lives === 2 && Math.abs(afterRed.rm - (1.2 - 0.40)) < 0.05, afterRed);
+  await S(page, () => window.__pd.endRound('cash'));
+
+  // ───────── B. bust state + practice ─────────
+  await S(page, () => window.__pd.enterBet()); const allin = await S(page, () => { window.__pd.setStake(window.__pd.bank.bal); window.__pd.startRound(); window.__pd.G.rm = 0; window.__pd.endRound('dead'); return { bal: window.__pd.bank.bal, st: window.__pd.state }; });
+  ok('all-in at 0.00x busts the bankroll to 0', allin.bal === 0, allin);
+  await page.waitForTimeout(900); await page.screenshot({ path: path.join(shots, 'wager-5-bust-result.png') });
+  await page.keyboard.press('Enter'); await page.waitForTimeout(300);
+  ok('after bust, NEXT opens betting in practice mode', (await S(page, () => window.__pd.state)) === 'bet');
+  await page.screenshot({ path: path.join(shots, 'wager-6-busted-betting.png') });
+  await page.keyboard.press('Enter'); await page.waitForTimeout(300);
+  st = await S(page, () => ({ st: window.__pd.state, practice: window.__pd.G.practice, stake: window.__pd.G.stake, bal: window.__pd.bank.bal }));
+  ok('busted → free practice round (no stake)', st.st === 'play' && st.practice && st.stake === 0 && st.bal === 0, st);
+  await page.evaluate(() => { window.__pd.G.rm = 3; window.__pd.endRound('cash'); });
+  st = await S(page, () => ({ bal: window.__pd.bank.bal, payout: window.__pd.G.payout, peak: window.__pd.bank.peak }));
+  ok('practice never changes the balance', st.bal === 0 && st.payout === 0, st);
+
+  // ───────── C. daily reset (mock the clock) ─────────
+  await page.evaluate(() => window.__pd.setClock(window.__pd.msToReset() - 3000));   // 3 s before 00:00 UTC
+  const pre = await S(page, () => ({ bal: window.__pd.bank.bal, day: window.__pd.bank.day, rem: window.__pd.msToReset() }));
+  ok('3 s before reset: still busted, timer ≈3s', pre.bal === 0 && pre.rem <= 3000 && pre.rem > 0, pre);
+  await page.waitForTimeout(3600);
+  const post = await S(page, () => ({ bal: window.__pd.bank.bal, day: window.__pd.bank.day, peak: window.__pd.bank.peak, rem: window.__pd.msToReset(), forfeit: window.__pd.bank.forfeit }));
+  ok('after 00:00 UTC the bankroll resets to 1000', post.bal === 1000 && post.day !== pre.day && post.peak === 0, { pre, post });
+  ok('reset timer restarts near 24h', post.rem > 80000000, post.rem);
+  await page.evaluate(() => window.__pd.setClock(0));
+
+  // ───────── D. checksum / tamper ─────────
+  await S(page, () => { localStorage.clear(); }); await page.reload(); await page.waitForTimeout(400);
+  const key = await S(page, () => window.__pd.bankKey(window.__pd.bank.id));
+  await page.evaluate((key) => { const raw = localStorage.getItem(key); const i = raw.lastIndexOf('.'); const data = JSON.parse(raw.slice(0, i)); data.bal = 49999; localStorage.setItem(key, JSON.stringify(data) + raw.slice(i)); }, key);
+  await page.reload(); await page.waitForTimeout(400);
+  st = await S(page, () => ({ bal: window.__pd.bank.bal, forfeit: window.__pd.bank.forfeit }));
+  ok('hand-edited balance fails checksum → practice-only for the day', st.bal === 0 && st.forfeit === true, st);
+  await page.evaluate(() => { window.__pd.enterBet(); }); await page.waitForTimeout(200);
+  await page.screenshot({ path: path.join(shots, 'wager-7-tamper-notice.png') });
+  await S(page, () => { localStorage.clear(); }); await page.reload(); await page.waitForTimeout(400);
+  ok('valid blob survives reload', (await round(100, 1.5)).bal === 1050 && (await (async () => { await page.reload(); await page.waitForTimeout(400); return S(page, () => window.__pd.bank.bal); })()) === 1050);
+  await ctx.close();
+
+  // ───────── E. SDK stub: identity + leaderboard deltas ─────────
+  ({ ctx, page } = await mk(browser, { tag: 'E', stub: true }));
+  await page.goto(url + '?gameId=test-game-id'); await page.evaluate(() => localStorage.clear()); await page.reload(); await page.waitForTimeout(900);
+  const idSt = await S(page, () => ({ id: window.__pd.bank.id, bal: window.__pd.bank.bal }));
+  ok('play.fun player ID adopted as the identity', idSt.id === 'pf-player_test_1' && idSt.bal === 1000, idSt);
+  const sdkRound = async (stake, rm) => { await page.evaluate(({ stake, rm }) => { window.__pd.enterBet(); window.__pd.setStake(stake); window.__pd.startRound(); window.__pd.G.rm = rm; window.__pd.endRound('cash'); }, { stake, rm }); };
+  await sdkRound(1000, 1.5);                         // bal 1500 → peak 1500 → submit 1500
+  await page.waitForTimeout(2500);
+  await sdkRound(500, 2.0);                          // bal 1000+... = 1500-500+1000 = 2000 → delta 500
+  await page.waitForTimeout(7500);
+  await sdkRound(2000, 0.5);                         // bal 1000, below peak → nothing to submit
+  await page.waitForTimeout(3500);
+  const calls = await S(page, () => window.__sdkCalls.filter(c => ['addPoints', 'endGame'].includes(c[0])));
+  const bs = await S(page, () => ({ bal: window.__pd.bank.bal, peak: window.__pd.bank.peak, sub: window.__pd.bank.sub }));
+  ok('leaderboard deltas: +1500 then +500, nothing for a losing round', JSON.stringify(calls) === JSON.stringify([['addPoints', 1500], ['endGame'], ['addPoints', 500], ['endGame']]), { calls, bs });
+  ok('peak=2000, submitted=2000, balance dropped to 1000', bs.peak === 2000 && bs.sub === 2000 && bs.bal === 1000, bs);
+  await ctx.close();
+
+  // ───────── F. layouts + bots (sanity of multiplier scale) ─────────
+  const lay = {};
+  for (const sc of [{ n: 'phone', vp: { width: 393, height: 852 }, q: '' }, { n: 'phone-dashboard', vp: { width: 393, height: 852 }, q: '?inDashboard=true' }, { n: 'desktop', vp: { width: 1280, height: 800 }, q: '' }]) {
+    ({ ctx, page } = await mk(browser, { vp: sc.vp, tag: 'F-' + sc.n, mobile: sc.vp.width < 800 }));
+    await page.goto(url + sc.q); await page.evaluate(() => localStorage.clear()); await page.reload(); await page.waitForTimeout(600);
+    await page.evaluate(() => window.__pd.enterBet()); await page.waitForTimeout(250);
+    await page.screenshot({ path: path.join(shots, 'wager-8-betting-' + sc.n + '.png') });
+    lay[sc.n] = await S(page, () => { const r = document.getElementById('c').getBoundingClientRect(); return { canvas: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)], spacer: Math.round(document.getElementById('topSpacer').getBoundingClientRect().height), overflow: document.documentElement.scrollHeight > innerHeight }; });
+    if (sc.n === 'desktop') { await page.evaluate(() => { window.__pd.setStake(100); window.__pd.startRound(); }); await page.waitForTimeout(1500); await page.screenshot({ path: path.join(shots, 'wager-9-play-desktop.png') }); }
+    await ctx.close();
+  }
+  ok('no overflow at 393x852 / 1280x800, spacer 90px in dashboard', !lay.phone.overflow && !lay.desktop.overflow && !lay['phone-dashboard'].overflow && lay['phone-dashboard'].spacer === 90, lay);
+
+  const botRun = async (mode, maxMs) => {
+    const c = await mk(browser, { tag: 'bot-' + mode }); const p = c.page;
+    await p.goto(url); await p.evaluate(() => localStorage.clear()); await p.reload(); await p.waitForTimeout(500);
+    await p.evaluate(() => { window.__pd.enterBet(); window.__pd.setStake(100); window.__pd.startRound(); });
+    await p.evaluate(`(${BOT})('${mode}')`);
+    const t0 = Date.now(); let last = null;
+    while (Date.now() - t0 < maxMs) { await p.waitForTimeout(3000); last = await p.evaluate(() => ({ st: window.__pd.state, t: +window.__pd.G.t.toFixed(1), rm: +window.__pd.G.rm.toFixed(2), reason: window.__pd.G.reason, lives: window.__pd.G.lives, caught: window.__pd.G.caught, bal: window.__pd.bank.bal })); if (last.st === 'over') break; }
+    await c.ctx.close(); return last;
+  };
+  const [idle, dodger, full] = await Promise.all([botRun('idle', 100000), botRun('dodger', 70000), botRun('full', 110000)]);
+  console.log('BOTS', JSON.stringify({ idle, dodger, full }));
+  ok('idle player goes nowhere (stays well under the 6.00x cap, ends <1.5x)', idle.rm < 1.5, idle);
+  ok('weak dodge bot earns less than the full bot (skill is rewarded)', dodger.rm < full.rm || full.rm >= 6, dodger);
+  ok('a perfect bot can profit (>1.00x, usually hits the 6.00x cap)', full.rm > 1.0, full);
+
+  const failed = checks.filter(c => !c.pass);
+  const report = { checks, failed: failed.length, errors, lay, bots: { idle, dodger, full } };
+  fs.writeFileSync(path.join(__dirname, 'bank-results.json'), JSON.stringify(report, null, 1));
+  console.log('SUMMARY', checks.length - failed.length + '/' + checks.length + ' passed; console errors: ' + errors.length); if (errors.length) console.log(errors);
+  await browser.close(); srv.close();
+})().catch(e => { console.error('TEST CRASH', e); process.exit(1); });

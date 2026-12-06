@@ -1,0 +1,429 @@
+{
+ "checks": [
+  {
+   "name": "new player starts with 1000 points",
+   "pass": true,
+   "detail": {
+    "bal": 1000,
+    "id": "anon-bead022e1a24d8a54a2",
+    "day": "2026-12-06",
+    "st": "title",
+    "reset": 4358300
+   }
+  },
+  {
+   "name": "anonymous local id used without SDK",
+   "pass": true,
+   "detail": "anon-bead022e1a24d8a54a2"
+  },
+  {
+   "name": "time-to-reset is within a day",
+   "pass": true,
+   "detail": 4358300
+  },
+  {
+   "name": "tapping PLACE YOUR WAGER opens the betting screen",
+   "pass": true
+  },
+  {
+   "name": "25% chip = 250",
+   "pass": true
+  },
+  {
+   "name": "10% chip = 100",
+   "pass": true
+  },
+  {
+   "name": "50% chip = 500",
+   "pass": true
+  },
+  {
+   "name": "ALL IN = 1000",
+   "pass": true
+  },
+  {
+   "name": "−100 step = 900",
+   "pass": true
+  },
+  {
+   "name": "+1 step = 901",
+   "pass": true
+  },
+  {
+   "name": "+100 beyond bankroll clamps to 1000",
+   "pass": true
+  },
+  {
+   "name": "typed custom amount 37",
+   "pass": true
+  },
+  {
+   "name": "slider far right = bankroll",
+   "pass": true
+  },
+  {
+   "name": "slider far left = 1",
+   "pass": true
+  },
+  {
+   "name": "round started, stake deducted up front (1000 → 750)",
+   "pass": true,
+   "detail": {
+    "st": "play",
+    "bal": 750,
+    "stake": 250,
+    "rm": 0.9990513999999996,
+    "practice": false
+   }
+  },
+  {
+   "name": "stake stays deducted after a mid-round reload",
+   "pass": true
+  },
+  {
+   "name": "first CASH OUT tap only arms (anti-accidental)",
+   "pass": true,
+   "detail": {
+    "st": "play",
+    "arm": 1.4832999999999992
+   }
+  },
+  {
+   "name": "second tap cashes out at current multiplier",
+   "pass": true,
+   "detail": {
+    "st": "over",
+    "reason": "cash",
+    "payout": 387,
+    "net": 137,
+    "bal": 887,
+    "peak": 887
+   }
+  },
+  {
+   "name": "payout = floor(stake × multiplier) credited",
+   "pass": true,
+   "detail": {
+    "before": 500,
+    "st": {
+     "st": "over",
+     "reason": "cash",
+     "payout": 387,
+     "net": 137,
+     "bal": 887,
+     "peak": 887
+    }
+   }
+  },
+  {
+   "name": "early death at 0.80x returns 80 of 100 (bal 980)",
+   "pass": true,
+   "detail": {
+    "payout": 80,
+    "net": -20,
+    "bal": 980,
+    "final": 0.8,
+    "st": "over"
+   }
+  },
+  {
+   "name": "333 at 1.27x → floor(422.91)=422",
+   "pass": true,
+   "detail": {
+    "payout": 422,
+    "net": 89,
+    "bal": 1069,
+    "final": 1.27,
+    "st": "over"
+   }
+  },
+  {
+   "name": "0.00x loses the stake",
+   "pass": true,
+   "detail": {
+    "payout": 0,
+    "net": -200,
+    "bal": 869,
+    "final": 0,
+    "st": "over"
+   }
+  },
+  {
+   "name": "multiplier caps at 6.00x and auto-cashes out",
+   "pass": true,
+   "detail": {
+    "st": "over",
+    "reason": "max",
+    "final": 6,
+    "payout": 600,
+    "bal": 1369
+   }
+  },
+  {
+   "name": "red candle: −0.40x and a heart",
+   "pass": true,
+   "detail": {
+    "rm": 0.7990498999999995,
+    "lives": 2,
+    "st": "play"
+   }
+  },
+  {
+   "name": "all-in at 0.00x busts the bankroll to 0",
+   "pass": true,
+   "detail": {
+    "bal": 0,
+    "st": "over"
+   }
+  },
+  {
+   "name": "after bust, NEXT opens betting in practice mode",
+   "pass": true
+  },
+  {
+   "name": "busted → free practice round (no stake)",
+   "pass": true,
+   "detail": {
+    "st": "play",
+    "practice": true,
+    "stake": 0,
+    "bal": 0
+   }
+  },
+  {
+   "name": "practice never changes the balance",
+   "pass": true,
+   "detail": {
+    "bal": 0,
+    "payout": 0,
+    "peak": 1369
+   }
+  },
+  {
+   "name": "3 s before reset: still busted, timer ≈3s",
+   "pass": true,
+   "detail": {
+    "bal": 0,
+    "day": "2026-12-06",
+    "rem": 2999
+   }
+  },
+  {
+   "name": "after 00:00 UTC the bankroll resets to 1000",
+   "pass": true,
+   "detail": {
+    "pre": {
+     "bal": 0,
+     "day": "2026-12-06",
+     "rem": 2999
+    },
+    "post": {
+     "bal": 1000,
+     "day": "2026-12-07",
+     "peak": 0,
+     "rem": 86399397,
+     "forfeit": false
+    }
+   }
+  },
+  {
+   "name": "reset timer restarts near 24h",
+   "pass": true,
+   "detail": 86399397
+  },
+  {
+   "name": "hand-edited balance fails checksum → practice-only for the day",
+   "pass": true,
+   "detail": {
+    "bal": 0,
+    "forfeit": true
+   }
+  },
+  {
+   "name": "valid blob survives reload",
+   "pass": true
+  },
+  {
+   "name": "play.fun player ID adopted as the identity",
+   "pass": true,
+   "detail": {
+    "id": "pf-player_test_1",
+    "bal": 1000
+   }
+  },
+  {
+   "name": "leaderboard deltas: +1500 then +500, nothing for a losing round",
+   "pass": true,
+   "detail": {
+    "calls": [
+     [
+      "addPoints",
+      1500
+     ],
+     [
+      "endGame"
+     ],
+     [
+      "addPoints",
+      500
+     ],
+     [
+      "endGame"
+     ]
+    ],
+    "bs": {
+     "bal": 1000,
+     "peak": 2000,
+     "sub": 2000
+    }
+   }
+  },
+  {
+   "name": "peak=2000, submitted=2000, balance dropped to 1000",
+   "pass": true,
+   "detail": {
+    "bal": 1000,
+    "peak": 2000,
+    "sub": 2000
+   }
+  },
+  {
+   "name": "no overflow at 393x852 / 1280x800, spacer 90px in dashboard",
+   "pass": true,
+   "detail": {
+    "phone": {
+     "canvas": [
+      1,
+      77,
+      392,
+      698
+     ],
+     "spacer": 0,
+     "overflow": false
+    },
+    "phone-dashboard": {
+     "canvas": [
+      1,
+      122,
+      392,
+      698
+     ],
+     "spacer": 90,
+     "overflow": false
+    },
+    "desktop": {
+     "canvas": [
+      415,
+      0,
+      450,
+      800
+     ],
+     "spacer": 0,
+     "overflow": false
+    }
+   }
+  },
+  {
+   "name": "idle player goes nowhere (stays well under the 6.00x cap, ends <1.5x)",
+   "pass": true,
+   "detail": {
+    "st": "over",
+    "t": 26.6,
+    "rm": 0.27,
+    "reason": "dead",
+    "lives": 0,
+    "caught": 7,
+    "bal": 927
+   }
+  },
+  {
+   "name": "weak dodge bot earns less than the full bot (skill is rewarded)",
+   "pass": true,
+   "detail": {
+    "st": "play",
+    "t": 72.1,
+    "rm": 2.85,
+    "reason": "",
+    "lives": 3,
+    "caught": 13,
+    "bal": 900
+   }
+  },
+  {
+   "name": "a perfect bot can profit (>1.00x, usually hits the 6.00x cap)",
+   "pass": true,
+   "detail": {
+    "st": "over",
+    "t": 19.7,
+    "rm": 6,
+    "reason": "max",
+    "lives": 3,
+    "caught": 43,
+    "bal": 1500
+   }
+  }
+ ],
+ "failed": 0,
+ "errors": [],
+ "lay": {
+  "phone": {
+   "canvas": [
+    1,
+    77,
+    392,
+    698
+   ],
+   "spacer": 0,
+   "overflow": false
+  },
+  "phone-dashboard": {
+   "canvas": [
+    1,
+    122,
+    392,
+    698
+   ],
+   "spacer": 90,
+   "overflow": false
+  },
+  "desktop": {
+   "canvas": [
+    415,
+    0,
+    450,
+    800
+   ],
+   "spacer": 0,
+   "overflow": false
+  }
+ },
+ "bots": {
+  "idle": {
+   "st": "over",
+   "t": 26.6,
+   "rm": 0.27,
+   "reason": "dead",
+   "lives": 0,
+   "caught": 7,
+   "bal": 927
+  },
+  "dodger": {
+   "st": "play",
+   "t": 72.1,
+   "rm": 2.85,
+   "reason": "",
+   "lives": 3,
+   "caught": 13,
+   "bal": 900
+  },
+  "full": {
+   "st": "over",
+   "t": 19.7,
+   "rm": 6,
+   "reason": "max",
+   "lives": 3,
+   "caught": 43,
+   "bal": 1500
+  }
+ }
+}

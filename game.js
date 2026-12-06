@@ -8,8 +8,15 @@ const COLS = 6, CW = W / COLS;
 const PY = 548, PR = 15;          // player y and radius
 const GREEN = '#19f0a0', RED = '#ff3b5c', GOLD = '#ffd24a', CYAN = '#5be7ff';
 const TIME_LIMIT = 180;   // seconds: "market close" — hard cap so every session is 1–3 minutes
-const LS_BEST = 'pumpdodge_best_v1';
+const LS_BEST = 'pumpdodge_bestmult_v1';
+// Wager rules (points only — no real money, nothing is bought or sold)
+const START_BANK = 1000;          // daily bankroll per player, resets 00:00 UTC
+const BANK_CAP = 50000;           // table limit on the daily balance
+const M_START = 1.0, M_CAP = 6.0; // round multiplier starts at 1.00x, hard cap 6.00x (auto cash-out)
+const M_GREEN = 0.04, M_WHALE = 0.30, M_RED = 0.40, M_RUG = 0.25, M_CLOSE = 0.02, M_BULLSTART = 0.15, M_DRAIN = 0.003;
+const BANK_SALT = 'pd1|candles|';
 const LS_COIN = 'pumpdodge_coin_v1';
+const WAGER_MARKER = 'WAGER-BANK-v1';
 const LIVE_MARKER = 'LIVE-TICKER-CB-v1';   // Pages deploy marker — also in index.html
 const COIN_ORDER = ['BTC', 'ETH', 'SOL'];
 const COINS = {
@@ -228,6 +235,8 @@ const sfx = {
   bull() { for (let i = 0; i < 8; i++) tone(262 * Math.pow(2, PENT[i] / 12), 0.12, 'square', 0.12, 0, i * 0.05); },
   miss() { tone(220, 0.15, 'sine', 0.12, -60); },
   over() { [0, -3, -7, -12].forEach((s, i) => tone(330 * Math.pow(2, s / 12), 0.4, 'sawtooth', 0.16, -20, i * 0.16)); noise(0.8, 0.25, 400, 'lowpass', 0.1); },
+  chip() { tone(740, 0.05, 'square', 0.07); },
+  allin() { [0, 7, 12, 19].forEach((s, i) => tone(440 * Math.pow(2, s / 12), 0.09, 'sawtooth', 0.12, 0, i * 0.04)); },
   start() { [0, 7, 12].forEach((s, i) => tone(392 * Math.pow(2, s / 12), 0.12, 'triangle', 0.2, 0, i * 0.06)); },
   best() { [0, 4, 7, 12, 16, 19].forEach((s, i) => tone(523 * Math.pow(2, s / 12), 0.2, 'triangle', 0.2, 0, i * 0.07)); },
 };
@@ -258,7 +267,7 @@ document.getElementById('mute').textContent = A.muted ? '✕' : '♪';
 
 /* ───────────────────────── play.fun integration ───────────────────────── */
 const GAME_ID = CFG.PLAYFUN_GAME_ID || new URLSearchParams(location.search).get('gameId') || '';
-const PF = { ogp: null, ready: false, enabled: !!GAME_ID, sdkPaused: false, daily: 0, unsaved: 0, busy: false, lastSave: 0, status: '', statusT: 0, loggedIn: false };
+const PF = { ogp: null, ready: false, enabled: !!GAME_ID, sdkPaused: false, daily: 0, unsaved: 0, busy: false, lastSave: 0, buffered: 0, pendingTarget: 0, status: '', statusT: 0, loggedIn: false };
 function pfStatus(s, t = 4) { PF.status = s; PF.statusT = t; }
 function initPlayFun() {
   if (!PF.enabled) return;
@@ -272,11 +281,11 @@ function initPlayFun() {
       // The SDK's save/login/claim modals block the screen: pause the game while any modal is open.
       PF.ogp.on('GamePause', () => { if (state === 'play') { PF.sdkPaused = true; togglePause(); } });
       PF.ogp.on('GameResume', () => { if (PF.sdkPaused && state === 'pause') togglePause(); PF.sdkPaused = false; });
-      PF.ogp.on('SavePointsCancelled', () => pfStatus('SAVE CANCELLED — BEAT IT AGAIN TO RETRY'));
-      PF.ogp.on('OnReady', () => { PF.ready = true; refreshDaily(); });
-      PF.ogp.on('LoginSuccess', () => { PF.loggedIn = true; refreshDaily(); });
-      PF.ogp.on('SavePointsSuccess', () => { pfStatus('SCORE SAVED TO LEADERBOARD ✓'); refreshDaily(); });
-      PF.ogp.on('SavePointsFailed', () => pfStatus('SAVE FAILED — PLAY AGAIN TO RETRY'));
+      PF.ogp.on('SavePointsCancelled', () => pfStatus('SAVE CANCELLED — IT WILL RETRY AFTER YOUR NEXT ROUND'));
+      PF.ogp.on('OnReady', () => { PF.ready = true; refreshDaily(); if (PF.ogp.playerId) switchIdentity(PF.ogp.playerId); });
+      PF.ogp.on('LoginSuccess', () => { PF.loggedIn = true; refreshDaily(); if (PF.ogp.playerId) switchIdentity(PF.ogp.playerId); });
+      PF.ogp.on('SavePointsSuccess', () => { pfStatus('SCORE SAVED TO LEADERBOARD ✓'); bank.sub = Math.max(bank.sub || 0, PF.pendingTarget || 0); PF.buffered = 0; bankSave(); refreshDaily(); });
+      PF.ogp.on('SavePointsFailed', () => pfStatus('SAVE FAILED — IT WILL RETRY AFTER YOUR NEXT ROUND'));
       PF.ogp.init({ gameId: GAME_ID });
     } catch (e) { console.warn('play.fun SDK init failed', e); PF.ogp = null; }
   };
@@ -288,27 +297,89 @@ async function refreshDaily() {
   if (!PF.ogp) return;
   try { const r = await withTimeout(PF.ogp.getPoints(), 2500); PF.daily = Number(r && r.points) || 0; } catch (e) { /* not logged in yet */ }
 }
-// Docs best-practice: only add the *improvement* over today's saved points, call endGame() only at end of a round.
+// Leaderboard = today's peak balance. We only ever add the *improvement* above what play.fun already has
+// (server-side getPoints) and above what we already submitted; endGame() only at the end of a round.
 async function flushScore() {
-  if (!PF.ogp || PF.busy || state === 'play' || PF.unsaved <= 0) return;
+  if (!PF.ogp || PF.busy || state === 'play') return;
+  const target = Math.floor(bank.peak || 0);
+  if (target <= 0) return;
   PF.busy = true;
   try {
     await refreshDaily();
-    const delta = PF.unsaved - PF.daily;
-    if (delta <= 0) { PF.unsaved = 0; pfStatus('TODAY\'S BEST: ' + PF.daily); return; }
+    const base = Math.max(bank.sub || 0, PF.daily || 0);
+    const delta = target - base - PF.buffered;
+    if (delta <= 0) { if (PF.buffered <= 0) pfStatus("TODAY'S PEAK: " + fmt(Math.max(base, target))); return; }
     const wait = PF.lastSave + 5200 - Date.now(); if (wait > 0) await new Promise(r => setTimeout(r, wait));
-    if (state === 'play') return;               // player already restarted; try again after the next run
+    if (state === 'play') return;               // player already started another round; try again after it
     await PF.ogp.addPoints(delta);
-    PF.unsaved = 0; PF.lastSave = Date.now();
+    PF.buffered += delta; PF.pendingTarget = target; PF.lastSave = Date.now();
     pfStatus('SAVING SCORE…', 8);
     await PF.ogp.endGame();                      // opens play.fun's blocking modal (login if needed)
-  } catch (e) { console.warn('play.fun save error', e); pfStatus('SAVE FAILED — PLAY AGAIN TO RETRY'); }
+  } catch (e) { console.warn('play.fun save error', e); pfStatus('SAVE FAILED — IT WILL RETRY AFTER YOUR NEXT ROUND'); }
   finally { PF.busy = false; }
 }
 
+/* ───────────────────────── daily bankroll (points only) ───────────────────────── */
+let clockOffset = 0;                              // test hook: shifts "now" to check the 00:00 UTC reset
+const nowMs = () => Date.now() + clockOffset;
+const utcDay = (t0) => new Date(t0 == null ? nowMs() : t0).toISOString().slice(0, 10);
+function msToReset() { const n = nowMs(), d = new Date(n); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1) - n; }
+function fmtClock(ms) { const s = Math.max(0, Math.floor(ms / 1000)), p = v => String(v).padStart(2, '0'); return p(Math.floor(s / 3600)) + ':' + p(Math.floor(s % 3600 / 60)) + ':' + p(s % 60); }
+function fmt(n) { return String(Math.floor(Math.abs(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+function hash53(str, seed = 0) {                  // cyrb53 — tamper-evident, not secret
+  let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+  for (let i = 0, ch; i < str.length; i++) { ch = str.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+function localId() {
+  try { let id = localStorage.getItem('pumpdodge_pid'); if (!id) { id = 'anon-' + Math.random().toString(16).slice(2, 10) + Date.now().toString(16); localStorage.setItem('pumpdodge_pid', id); } return id; }
+  catch (e) { return 'anon-session'; }
+}
+const bankKey = id => 'pumpdodge_bank_v1:' + id;
+function freshBank(id, forfeit) { return { v: 1, id, day: utcDay(), bal: forfeit ? 0 : START_BANK, peak: 0, sub: 0, rounds: 0, lastStake: 100, forfeit: !!forfeit }; }
+function bankSave() {
+  try { const data = JSON.stringify(bank); localStorage.setItem(bankKey(bank.id), data + '.' + hash53(BANK_SALT + data)); } catch (e) { /* storage blocked: bankroll lives in memory */ }
+}
+function bankLoad(id) {
+  let raw = null; try { raw = localStorage.getItem(bankKey(id)); } catch (e) { return null; }
+  if (!raw) return null;
+  const i = raw.lastIndexOf('.'), data = raw.slice(0, i), sum = raw.slice(i + 1);
+  if (String(hash53(BANK_SALT + data)) !== sum) return { tampered: true };
+  try { const b = JSON.parse(data); if (b.v !== 1 || b.id !== id || typeof b.bal !== 'number' || !(b.bal >= 0) || b.bal > BANK_CAP) return { tampered: true }; return b; }
+  catch (e) { return { tampered: true }; }
+}
+function bankInit(id) {
+  const b = bankLoad(id);
+  let out;
+  if (!b) out = freshBank(id);
+  else if (b.tampered) out = freshBank(id, true);                 // failed checksum → practice-only until the daily reset
+  else if (b.day !== utcDay()) out = freshBank(id);               // new UTC day → fresh 1,000
+  else out = b;
+  return out;
+}
+let bank = bankInit(localId());
+bankSave();
+function checkDay() {
+  if (bank.day !== utcDay()) { bank = freshBank(bank.id); PF.buffered = 0; PF.pendingTarget = 0; bankSave(); if (typeof BET !== 'undefined') clampStake(); return true; }
+  return false;
+}
+// Identify the player by their play.fun player ID once the SDK has one; until then a local random ID.
+function switchIdentity(pid) {
+  if (!pid) return; const id = 'pf-' + pid;
+  if (bank.id === id) return;
+  const existing = bankLoad(id);
+  if (existing && !existing.tampered && existing.day === utcDay()) bank = existing;
+  else if (existing && existing.tampered) bank = freshBank(id, true);
+  else { bank = Object.assign({}, bank, { id }); }                // first login today: carry today's local bankroll over
+  if (bank.day !== utcDay()) bank = freshBank(id);
+  bankSave(); PF.buffered = 0; if (typeof BET !== 'undefined') clampStake();
+}
+
 /* ───────────────────────── game state ───────────────────────── */
-let state = 'title';   // title | play | over | pause
-let best = parseInt(localStorage.getItem(LS_BEST) || '0', 10) || 0;
+let state = 'title';   // title | bet | play | over | pause
+let best = parseFloat(localStorage.getItem(LS_BEST) || '0') || 0;   // best round multiplier
 let G = null, overT = 0, newBest = false, time = 0;
 const bg = { grid: 0, ghosts: [], stars: [] };
 for (let i = 0; i < 14; i++) bg.ghosts.push({ x: rand(0, W), y: rand(0, H), h: rand(30, 110), w: rand(10, 18), up: Math.random() < 0.55, v: rand(0.25, 0.6) });
@@ -317,7 +388,7 @@ for (let i = 0; i < 50; i++) bg.stars.push({ x: rand(0, W), y: rand(0, H), r: ra
 function newGame() {
   return { t: 0, score: 0, lives: 3, streak: 0, bestStreak: 0, shield: false, invuln: 0, bull: 0, bullNext: 25, bullCount: 0,
     cands: [], parts: [], texts: [], shake: 0, flash: 0, flashCol: '#fff', spawnT: 0.6, rugT: 17, rugWarn: 0, rugGap: 2, gapCol: 2,
-    px: W / 2, vx: 0, target: W / 2, hist: [0], histT: 0, caught: 0, dodged: 0, rugs: 0, hitstop: 0, combo: 0, banner: '', bannerT: 0, rugPending: false };
+    px: W / 2, vx: 0, target: W / 2, hist: [100], histT: 0, rm: M_START, peakM: M_START, stake: 0, practice: false, reason: '', day: utcDay(), cashArm: 0, final: 1, payout: 0, net: 0, caught: 0, dodged: 0, rugs: 0, hitstop: 0, combo: 0, banner: '', bannerT: 0, rugPending: false };
 }
 G = newGame();
 const level = () => Math.floor(G.t / 12);
@@ -329,8 +400,26 @@ function pRed() {
   const shift = clamp(FEED.smoothed / coinCfg().scalePct, -1, 1) * 0.25;
   return clamp(0.50 - shift, 0.25, 0.75);
 }
-const mult = () => Math.min(6, 1 + Math.floor(G.streak / 5)) * (G.bull > 0 ? 2 : 1);
+const streakF = () => 1 + 0.25 * Math.min(6, Math.floor(G.streak / 5));            // streak scales green gains: x1 … x2.5
+const gainF = () => streakF() * (G.bull > 0 ? 2 : 1);                              // bull run doubles every gain
 
+const BET = { stake: 100, typed: '', drag: false };
+function clampStake() { BET.stake = bank.bal <= 0 ? 0 : clamp(Math.round(BET.stake || 1), 1, bank.bal); }
+function setStake(n, keepTyped) { BET.stake = bank.bal <= 0 ? 0 : clamp(Math.round(n), 1, bank.bal); if (!keepTyped) BET.typed = ''; }
+function enterBet() {
+  checkDay(); G = newGame(); state = 'bet'; A.musicOn = false; BET.typed = ''; BET.drag = false;
+  setStake(bank.lastStake || 100);
+}
+function startRound() {
+  if (state !== 'bet') return;
+  checkDay();
+  const practice = bank.bal <= 0;
+  const stake = practice ? 0 : clamp(Math.round(BET.stake || 1), 1, bank.bal);
+  if (!practice) { bank.bal -= stake; bank.lastStake = stake; bankSave(); }   // stake leaves the bankroll up front
+  startRun();
+  G.stake = stake; G.practice = practice; G.day = bank.day;
+  if (!practice) sfx.allin(); else sfx.start();
+}
 function startRun() {
   audioInit(); G = newGame(); state = 'play'; newBest = false; A.musicOn = true; A.nextT = 0;
   G.px = G.target = W / 2; sfx.start(); banner('GO!', 0.8);
@@ -378,8 +467,11 @@ function burst(x, y, col, n, spd = 160, life = 0.6, size = 3) {
 function floatText(txt, x, y, col = '#fff', size = 16) { G.texts.push({ txt, x, y, col, size, t: 0, life: 0.9 }); }
 function shake(v) { G.shake = Math.max(G.shake, v); }
 function flash(col, v) { G.flash = v; G.flashCol = col; }
-function addScore(p, x, y, col, label) {
-  G.score += p; floatText((label ? label + ' ' : '') + '+' + p, x, y, col || '#fff', label ? 15 : 18);
+function addMult(d, x, y, col, label) {
+  if (state !== 'play') return;
+  G.rm = clamp(G.rm + d, 0, M_CAP); G.peakM = Math.max(G.peakM, G.rm);
+  floatText((label ? label + ' ' : '') + (d >= 0 ? '+' : '−') + Math.abs(d).toFixed(2) + 'x', x, y, col || '#fff', label ? 14 : 16);
+  if (G.rm >= M_CAP - 1e-9) endRound('max');
 }
 
 /* ───────────────────────── update ───────────────────────── */
@@ -388,31 +480,52 @@ function hit(c) {
   c.dead = true; burst(c.x, c.y, RED, 22, 260, 0.7, 3.5);
   if (G.shield) { G.shield = false; G.invuln = 0.9; sfx.shield(); shake(7); flash(CYAN, 0.25); floatText('SHIELD BROKEN', G.px, PY - 40, CYAN, 15); burst(G.px, PY, CYAN, 18, 220); return; }
   G.lives--; G.invuln = 1.3; G.hitstop = 0.07; shake(16); flash(RED, 0.4); sfx.hit();
+  addMult(-M_RED, c.x, PY - 60, RED, 'RED');
   if (G.streak >= 5) floatText('STREAK LOST', G.px, PY - 40, RED, 15);
   G.streak = 0; if (navigator.vibrate) try { navigator.vibrate(40); } catch (e) { }
   burst(G.px, PY, GOLD, 16, 220);
-  if (G.lives <= 0) gameOver();
+  if (G.lives <= 0) endRound('dead');
 }
-function gameOver(closed) {
-  state = 'over'; overT = 0; G.closed = !!closed; G.bannerT = 0; G.rugWarn = 0; A.musicOn = false; sfx.over();
-  if (G.score > best) { best = G.score; newBest = true; localStorage.setItem(LS_BEST, String(best)); setTimeout(sfx.best, 900); }
-  if (PF.ogp) { PF.unsaved = Math.max(PF.unsaved, G.score); setTimeout(flushScore, 900); }
+function gameOver(closed) { endRound(closed ? 'closed' : 'dead'); }
+// Settle the round: payout = floor(stake × final multiplier) goes back into the bankroll (stake was deducted at the start).
+function endRound(reason) {
+  if (state !== 'play') return;
+  state = 'over'; overT = 0; G.reason = reason; G.closed = reason === 'closed'; G.bannerT = 0; G.rugWarn = 0; G.cashArm = 0; A.musicOn = false;
+  const m = clamp(G.rm, 0, M_CAP); G.final = m;
+  if (G.practice) { G.payout = 0; G.net = 0; }
+  else {
+    G.payout = Math.floor(G.stake * m + 1e-9); G.net = G.payout - G.stake;
+    if (G.day !== utcDay()) { G.rolled = true; checkDay(); G.payout = 0; G.net = -G.stake; }   // 00:00 UTC passed mid-round: round isn't counted
+    else {
+      bank.bal = Math.min(BANK_CAP, bank.bal + G.payout); G.capped = bank.bal >= BANK_CAP;
+      bank.rounds++; bank.peak = Math.max(bank.peak || 0, bank.bal); bankSave();
+    }
+  }
+  G.balAfter = bank.bal;
+  if (reason === 'max' || G.net > 0) sfx.best(); else sfx.over();
+  if (m > best) { best = m; newBest = true; try { localStorage.setItem(LS_BEST, String(best)); } catch (e) { } }
+  if (PF.ogp && !G.practice) setTimeout(flushScore, 900);
 }
+function cashOut() { if (state === 'play') endRound('cash'); }
+function cashPress() { if (state !== 'play') return; if (G.cashArm > 0) cashOut(); else { G.cashArm = 1.6; sfx.chip(); } }
 function collect(c) {
   c.dead = true;
   if (c.type === 'dia') { G.shield = true; sfx.gem(); burst(c.x, c.y, CYAN, 20, 200); floatText('DIAMOND HANDS', c.x, c.y - 20, CYAN, 15); flash(CYAN, 0.15); return; }
   G.streak++; G.caught++; G.bestStreak = Math.max(G.bestStreak, G.streak);
-  const m = mult();
-  if (c.type === 'whale') { addScore(25 * m, c.x, c.y - 20, GOLD, 'WHALE'); sfx.whale(); burst(c.x, c.y, GOLD, 30, 280, 0.8, 4); shake(6); flash(GOLD, 0.15); }
-  else { addScore(5 * m, c.x, c.y - 16, GREEN); sfx.catch(G.streak - 1); burst(c.x, c.y, GREEN, 10, 150); }
-  if (G.streak > 0 && G.streak % 5 === 0) { floatText('x' + mult(), G.px, PY - 56, GOLD, 22); shake(3); }
-  if (G.streak >= G.bullNext && G.bull <= 0) { G.bull = 8; G.bullNext += 25; G.bullCount++; banner('BULL RUN!  2x', 1.4); sfx.bull(); flash(GREEN, 0.3); shake(8);
+  const gf = gainF();
+  if (c.type === 'whale') { addMult(M_WHALE * gf, c.x, c.y - 20, GOLD, 'WHALE'); sfx.whale(); burst(c.x, c.y, GOLD, 30, 280, 0.8, 4); shake(6); flash(GOLD, 0.15); }
+  else { addMult(M_GREEN * gf, c.x, c.y - 16, GREEN); sfx.catch(G.streak - 1); burst(c.x, c.y, GREEN, 10, 150); }
+  if (G.streak > 0 && G.streak % 5 === 0) { floatText('GAIN ×' + gainF().toFixed(2).replace(/0$/, ''), G.px, PY - 56, GOLD, 18); shake(3); }
+  if (state !== 'play') return;
+  if (G.streak >= G.bullNext && G.bull <= 0) { G.bull = 8; G.bullNext += 25; G.bullCount++; banner('BULL RUN!  gains 2x', 1.4); sfx.bull(); flash(GREEN, 0.3); shake(8); addMult(M_BULLSTART, G.px, PY - 80, GREEN, 'BULL RUN');
     for (const k of G.cands) if (k.type === 'r') { k.type = 'g'; k.bullG = true; burst(k.x, k.y, GREEN, 6, 120); } }
 }
 function update(dt) {
   G.t += dt;
-  if (G.t >= TIME_LIMIT) { G.t = TIME_LIMIT; gameOver(true); return; }
+  if (G.t >= TIME_LIMIT) { G.t = TIME_LIMIT; endRound('closed'); return; }
   if (G.hitstop > 0) { G.hitstop -= dt; dt = 0; }
+  G.cashArm = Math.max(0, G.cashArm - dt);
+  if (G.bull <= 0) G.rm = Math.max(0, G.rm - M_DRAIN * dt);      // slow time drain: sitting still slowly bleeds the multiplier
   const sp = speed();
   // player
   G.target = clamp(G.target, PR + 2, W - PR - 2);
@@ -438,12 +551,12 @@ function update(dt) {
     if (!c.dead && dx < hw && dy < (c.type === 'dia' ? c.h / 2 + PR : (c.type === 'rug' ? c.h / 2 + PR * 0.6 : c.h / 2 + PR * 0.6))) {
       if (green) collect(c); else if (c.type !== 'whale') hit(c);
     } else if (!c.dead && !green && !c.near && dx < hw + 11 && dx >= hw && dy < c.h / 2 + PR) {
-      c.near = true; G.dodged++; const m = mult(); addScore(3 * m, c.x, PY - 30, '#ffb3c1', 'CLOSE'); sfx.near();
+      c.near = true; G.dodged++; addMult(M_CLOSE, c.x, PY - 30, '#ffb3c1', 'CLOSE'); sfx.near();
     }
     if (!c.dead && c.y > PY + 60 && !c.passed) {
       c.passed = true;
       if (c.type === 'g' && !c.bullG && G.bull <= 0 && c.y > PY + 60) { if (G.streak >= 3) { floatText('MISS -2', c.x, PY + 30, '#ffffffaa', 12); sfx.miss(); } G.streak = Math.max(0, G.streak - 2); }
-      if (c.type === 'rug' && G.rugPending) { G.rugPending = false; G.rugs++; addScore(30 * mult(), W / 2, PY - 70, GOLD, 'RUG DODGED'); sfx.rugDodged(); burst(W / 2, PY, GOLD, 24, 240); shake(4); }
+      if (c.type === 'rug' && G.rugPending) { G.rugPending = false; G.rugs++; addMult(M_RUG, W / 2, PY - 70, GOLD, 'RUG DODGED'); sfx.rugDodged(); burst(W / 2, PY, GOLD, 24, 240); shake(4); }
     }
     if (c.y > H + 120) c.dead = true;
   }
@@ -451,7 +564,7 @@ function update(dt) {
   // juice
   G.shake = Math.max(0, G.shake - dt * 40); G.flash = Math.max(0, G.flash - dt * 1.6);
   G.bannerT = Math.max(0, G.bannerT - dt);
-  G.histT += dt; if (G.histT > 0.5) { G.histT = 0; G.hist.push(G.score); if (G.hist.length > 240) G.hist.shift(); }
+  G.histT += dt; if (G.histT > 0.5) { G.histT = 0; G.hist.push(G.rm * 100); if (G.hist.length > 240) G.hist.shift(); }
   if (G.t % 0.04 < dt && state === 'play') G.parts.push({ x: G.px + rand(-4, 4), y: PY + 14, vx: rand(-15, 15), vy: rand(60, 120), life: 0.35, max: 0.35, col: G.bull > 0 ? GREEN : '#ff9a3c', size: rand(1.5, 3) });
 }
 function updateFx(dt) {
@@ -579,40 +692,116 @@ function drawTicker(y) {
   const arrow = !mom ? '—' : FEED.smoothed > 0.02 ? '▲ ' : FEED.smoothed < -0.02 ? '▼ ' : '▬ ';
   text(mom ? arrow + fmtPct(FEED.smoothed) : '—', W - 14, y, 12, col, 'right', 800, false);
 }
-function coinChipBoxes() {
-  const w = 86, h = 36, gap = 10, total = 3 * w + 2 * gap, x0 = (W - total) / 2, y = 368;
+function coinChipBoxes(y = 368, w = 86, h = 36) {
+  const gap = w > 70 ? 10 : 8, total = 3 * w + 2 * gap, x0 = (W - total) / 2;
   return COIN_ORDER.map((id, i) => ({ id, x: x0 + i * (w + gap), y, w, h }));
 }
-function drawCoinChips() {
-  for (const b of coinChipBoxes()) {
+function drawCoinChips(boxes, caption) {
+  for (const b of boxes) {
     const on = b.id === FEED.coin;
     ctx.fillStyle = on ? 'rgba(25,240,160,0.18)' : 'rgba(15,22,40,0.85)';
-    rr(b.x, b.y, b.w, b.h, 18); ctx.fill();
-    ctx.strokeStyle = on ? GREEN : 'rgba(255,255,255,0.2)'; ctx.lineWidth = on ? 2 : 1; rr(b.x, b.y, b.w, b.h, 18); ctx.stroke();
-    text(b.id, b.x + b.w / 2, b.y + 24, 15, on ? GREEN : '#cfd8ff', 'center', 800, false);
+    rr(b.x, b.y, b.w, b.h, b.h / 2); ctx.fill();
+    ctx.strokeStyle = on ? GREEN : 'rgba(255,255,255,0.2)'; ctx.lineWidth = on ? 2 : 1; rr(b.x, b.y, b.w, b.h, b.h / 2); ctx.stroke();
+    text(b.id, b.x + b.w / 2, b.y + b.h / 2 + (b.h > 30 ? 6 : 5), b.h > 30 ? 15 : 12, on ? GREEN : '#cfd8ff', 'center', 800, false);
   }
-  text('Candles follow this live price.', W / 2, 420, 11, '#7f93c9', 'center', 600, false);
+  if (caption) text(caption, W / 2, boxes[0].y + boxes[0].h + 14, 11, '#7f93c9', 'center', 600, false);
 }
+function pill(r, fill, stroke, lw = 2) { ctx.fillStyle = fill; rr(r.x, r.y, r.w, r.h, r.h / 2); ctx.fill(); if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; rr(r.x, r.y, r.w, r.h, r.h / 2); ctx.stroke(); } }
+const inRect = (r, x, y) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+
+/* ───────── betting screen ───────── */
+const BL = (() => {
+  const L = { slider: { x: 40, y: 272, w: 280 }, steps: [], chips: [], start: { x: W / 2 - 120, y: 462, w: 240, h: 52 }, coins: coinChipBoxes(530, 64, 24) };
+  const sv = [-100, -10, -1, 1, 10, 100], sw = 48, sg = 6, sx0 = (W - (6 * sw + 5 * sg)) / 2;
+  sv.forEach((v, i) => L.steps.push({ v, x: sx0 + i * (sw + sg), y: 292, w: sw, h: 28 }));
+  const cl = [['10%', 0.1], ['25%', 0.25], ['50%', 0.5], ['ALL IN', 1]], cw = 74, cg = 8, cx0 = (W - (4 * cw + 3 * cg)) / 2;
+  cl.forEach(([l, f], i) => L.chips.push({ l, f, x: cx0 + i * (cw + cg), y: 332, w: cw, h: 34 }));
+  return L;
+})();
+function betPointer(x, y, down) {
+  if (down) {
+    if (inRect(BL.start, x, y)) { startRound(); return; }
+    const c = hitCoinAt(x, y, BL.coins); if (c) { setCoin(c.id); sfx.chip(); return; }
+    if (bank.bal <= 0) return;
+    for (const s of BL.steps) if (inRect(s, x, y)) { setStake(BET.stake + s.v); sfx.chip(); return; }
+    for (const c2 of BL.chips) if (inRect(c2, x, y)) { setStake(Math.max(1, Math.floor(bank.bal * c2.f))); c2.f === 1 ? sfx.allin() : sfx.chip(); return; }
+    if (y >= BL.slider.y - 18 && y <= BL.slider.y + 18 && x >= BL.slider.x - 16 && x <= BL.slider.x + BL.slider.w + 16) { BET.drag = true; }
+  }
+  if (BET.drag && bank.bal > 0) { const f = clamp((x - BL.slider.x) / BL.slider.w, 0, 1); setStake(1 + f * (bank.bal - 1)); }
+}
+function drawBet() {
+  ctx.fillStyle = 'rgba(4,6,14,0.58)'; ctx.fillRect(0, 0, W, H);
+  text('PLACE YOUR WAGER', W / 2, 54, 27, '#fff');
+  text('Points only · no real money · nothing to buy', W / 2, 74, 11, '#8fa3d9', 'center', 700, false);
+  const busted = bank.bal <= 0;
+  text('BANKROLL', W / 2, 108, 11, '#8fa3d9', 'center', 800, false);
+  text(fmt(bank.bal) + ' pts', W / 2, 146, 36, busted ? RED : GOLD);
+  text('resets in ' + fmtClock(msToReset()) + '  (00:00 UTC)', W / 2, 166, 11, '#7f93c9', 'center', 700, false);
+  if (bank.forfeit) text('bankroll check failed — practice only until reset', W / 2, 184, 11, RED, 'center', 700, false);
+  if (busted) {
+    text('BUSTED FOR TODAY', W / 2, 258, 30, RED);
+    text('Come back after the reset for a fresh 1,000.', W / 2, 288, 13, '#cfd8ff', 'center', 600, false);
+    text('Free practice rounds don’t touch your balance.', W / 2, 310, 12, '#8fa3d9', 'center', 600, false);
+    text('Round multiplier shows how a stake would have done.', W / 2, 330, 11, '#7f93c9', 'center', 600, false);
+  } else {
+    text('STAKE', W / 2, 206, 11, '#8fa3d9', 'center', 800, false);
+    const typed = BET.typed ? ' ' : '';
+    text(fmt(BET.stake) + typed, W / 2, 250, 44, '#fff');
+    // slider
+    const s = BL.slider, f = bank.bal <= 1 ? 1 : (BET.stake - 1) / (bank.bal - 1);
+    ctx.fillStyle = 'rgba(255,255,255,0.14)'; rr(s.x, s.y - 3, s.w, 6, 3); ctx.fill();
+    ctx.fillStyle = GREEN; rr(s.x, s.y - 3, Math.max(6, s.w * f), 6, 3); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.shadowColor = GREEN; ctx.shadowBlur = BET.drag ? 16 : 8; ctx.beginPath(); ctx.arc(s.x + s.w * f, s.y, 11, 0, 6.283); ctx.fill(); ctx.shadowBlur = 0;
+    for (const b of BL.steps) { pill(b, 'rgba(15,22,40,0.9)', 'rgba(255,255,255,0.22)', 1); text((b.v > 0 ? '+' : '−') + Math.abs(b.v), b.x + b.w / 2, b.y + 19, 12, '#cfd8ff', 'center', 800, false); }
+    for (const c of BL.chips) {
+      const all = c.f === 1, on = BET.stake === Math.max(1, Math.floor(bank.bal * c.f));
+      pill(c, all ? 'rgba(255,210,74,0.16)' : (on ? 'rgba(25,240,160,0.2)' : 'rgba(15,22,40,0.9)'), all ? GOLD : (on ? GREEN : 'rgba(255,255,255,0.25)'), 2);
+      text(c.l, c.x + c.w / 2, c.y + 22, 14, all ? GOLD : (on ? GREEN : '#e8eefc'), 'center', 800, false);
+    }
+    const pb = { x: 20, y: 380, w: 320, h: 66 };
+    ctx.fillStyle = 'rgba(15,22,40,0.7)'; rr(pb.x, pb.y, pb.w, pb.h, 12); ctx.fill();
+    text('Greens raise the multiplier, reds cut it. Starts at 1.00x.', W / 2, 400, 11, '#9fb3e8', 'center', 600, false);
+    text('1.00x returns your stake: ' + fmt(BET.stake) + '   ·   cap ' + M_CAP.toFixed(2) + 'x pays ' + fmt(Math.min(BET.stake * M_CAP, 1e9)), W / 2, 420, 11, '#cfd8ff', 'center', 700, false);
+    text('Payout = stake × final multiplier (0.00x loses the stake)', W / 2, 438, 11, '#7f93c9', 'center', 600, false);
+  }
+  const pulse = 1 + Math.sin(time * 4) * 0.03;
+  ctx.save(); ctx.translate(W / 2, 488); ctx.scale(pulse, pulse); ctx.translate(-W / 2, -488);
+  pill(BL.start, busted ? 'rgba(143,163,217,0.15)' : 'rgba(25,240,160,0.18)', busted ? '#8fa3d9' : GREEN, 2.5);
+  text(busted ? 'PRACTICE ROUND' : 'START ROUND', W / 2, 496, 21, busted ? '#cfd8ff' : GREEN, 'center', 800, false);
+  ctx.restore();
+  drawCoinChips(BL.coins, null);
+  text('+0.04x green · −0.40x red · +0.25x rug dodged · −0.003x/s drain', W / 2, 580, 10, '#6f82b8', 'center', 600, false);
+  text('Stake leaves your bankroll when the round starts.', W / 2, 594, 10, '#6f82b8', 'center', 600, false);
+  drawTicker(620);
+}
+
+const CASH_R = { x: W / 2 - 76, y: 76, w: 152, h: 26 };
 function drawHUD() {
-  drawTicker(state === 'over' ? 94 : (state === 'play' && G.t > TIME_LIMIT - 30 ? 600 : 614));
+  if (state !== 'over') drawTicker(state === 'play' && G.t > TIME_LIMIT - 30 ? 600 : 614);
   ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fillRect(0, 0, W, 3); ctx.fillStyle = G.t > TIME_LIMIT - 30 ? GOLD : GREEN; ctx.fillRect(0, 0, W * clamp(G.t / TIME_LIMIT, 0, 1), 3);
-  if (state === 'play' && G.t > TIME_LIMIT - 30) text('MARKET CLOSES IN ' + Math.ceil(TIME_LIMIT - G.t) + 's', W / 2, 628, 12, GOLD, 'center', 800, true);
-  text(String(Math.floor(G.score)).replace(/\B(?=(\d{3})+(?!\d))/g, ','), W / 2, 52, 40, '#fff');
-  text('BEST ' + best, W / 2, 72, 12, '#8fa3d9', 'center', 700, false);
+  if (state === 'play' && G.t > TIME_LIMIT - 30) text('MARKET CLOSES IN ' + Math.ceil(TIME_LIMIT - G.t) + 's', W / 2, 630, 12, GOLD, 'center', 800, true);
+  const rm = G.rm, mcol = rm >= 1.0 ? GREEN : rm >= 0.5 ? GOLD : RED;
+  text(rm.toFixed(2) + 'x', W / 2, 48, 38, mcol);
+  text(G.practice ? 'PRACTICE · NO STAKE' : 'PAYOUT ' + fmt(G.stake * rm), W / 2, 66, 12, G.practice ? '#8fa3d9' : GOLD, 'center', 800, false);
   for (let i = 0; i < 3; i++) heart(18 + i * 22, 24, 1.15, i < G.lives);
   if (G.shield) { ctx.fillStyle = CYAN; ctx.beginPath(); ctx.moveTo(18, 41); ctx.lineTo(28, 46); ctx.lineTo(18, 58); ctx.lineTo(8, 46); ctx.closePath(); ctx.fill(); }
-  const m = mult();
-  text('x' + m, W - 52, 50, 30, m >= 6 ? GOLD : m > 1 ? GREEN : '#cfd8ff', 'right');
-  // streak bar toward next multiplier tier
-  const into = (G.streak % 5) / 5; ctx.fillStyle = 'rgba(255,255,255,0.12)'; rr(W - 112, 58, 60, 6, 3); ctx.fill();
-  ctx.fillStyle = GREEN; rr(W - 112, 58, 60 * (mult() >= 6 && G.bull <= 0 ? 1 : into), 6, 3); ctx.fill();
-  text('STREAK ' + G.streak, W - 52, 78, 11, '#8fa3d9', 'right', 700, false);
-  if (G.bull > 0) { ctx.fillStyle = 'rgba(25,240,160,0.2)'; rr(60, 86, W - 120, 8, 4); ctx.fill(); ctx.fillStyle = GREEN; rr(60, 86, (W - 120) * (G.bull / 8), 8, 4); ctx.fill(); text('BULL RUN', W / 2, 112, 12, GREEN, 'center', 800, false); }
+  if (!G.practice) text('STAKE ' + fmt(G.stake), 12, 80, 11, '#8fa3d9', 'left', 700, false);
+  const gf = gainF();
+  text('×' + gf.toFixed(2).replace(/0$/, ''), W - 52, 48, 26, gf >= 2 ? GOLD : gf > 1 ? GREEN : '#cfd8ff', 'right');
+  const into = (G.streak % 5) / 5; ctx.fillStyle = 'rgba(255,255,255,0.12)'; rr(W - 112, 56, 60, 6, 3); ctx.fill();
+  ctx.fillStyle = GREEN; rr(W - 112, 56, 60 * (Math.floor(G.streak / 5) >= 6 ? 1 : into), 6, 3); ctx.fill();
+  text('STREAK ' + G.streak, W - 52, 76, 11, '#8fa3d9', 'right', 700, false);
+  if (state === 'play' || state === 'pause') {
+    const armed = G.cashArm > 0, r = CASH_R;
+    pill(r, armed ? 'rgba(255,210,74,0.28)' : 'rgba(255,210,74,0.1)', armed ? GOLD : 'rgba(255,210,74,0.5)', armed ? 2.5 : 1.5);
+    text(armed ? 'TAP AGAIN TO CASH OUT' : 'CASH OUT', r.x + r.w / 2, r.y + 18, armed ? 11 : 13, GOLD, 'center', 800, false);
+  }
+  if (G.bull > 0) { ctx.fillStyle = 'rgba(25,240,160,0.2)'; rr(60, 110, W - 120, 8, 4); ctx.fill(); ctx.fillStyle = GREEN; rr(60, 110, (W - 120) * (G.bull / 8), 8, 4); ctx.fill(); text('BULL RUN · gains ×2', W / 2, 132, 12, GREEN, 'center', 800, false); }
   if (G.rugWarn > 0) {
     const a = 0.35 + Math.abs(Math.sin(time * 14)) * 0.5, gw = (G.t > 90 ? 1 : 2) * CW;
     ctx.fillStyle = 'rgba(25,240,160,' + (a * 0.22) + ')'; ctx.fillRect(G.rugGap * CW, 0, gw, H);
     ctx.strokeStyle = 'rgba(25,240,160,' + a + ')'; ctx.lineWidth = 2; ctx.strokeRect(G.rugGap * CW + 1, 1, gw - 2, H - 2);
-    text('SAFE', G.rugGap * CW + gw / 2, 150, 16, GREEN, 'center', 800, true);
+    text('SAFE', G.rugGap * CW + gw / 2, 160, 16, GREEN, 'center', 800, true);
     ctx.fillStyle = 'rgba(255,59,92,' + (a * 0.12) + ')'; ctx.fillRect(0, 0, W, H);
   }
   if (G.bannerT > 0) { const k = G.bannerT / G.bannerD, s = 24 + Math.sin((1 - k) * Math.PI) * 6; ctx.globalAlpha = Math.min(1, k * 3);
@@ -629,28 +818,42 @@ function drawTitle() {
   text('PUMP', W / 2, 168, 64, GREEN); text('& DODGE', W / 2, 226, 46, '#fff');
   text("Catch green. Dodge red. Don't get rugged.", W / 2, 258, 14, '#9fb3e8', 'center', 600, false);
   drawTicker(292);
-  drawCoinChips();
+  drawCoinChips(coinChipBoxes(), 'Candles follow this live price.');
   const pulse = 1 + Math.sin(time * 4) * 0.05;
   ctx.save(); ctx.translate(W / 2, 470); ctx.scale(pulse, pulse); ctx.fillStyle = 'rgba(25,240,160,0.15)'; rr(-110, -28, 220, 56, 28); ctx.fill();
-  ctx.strokeStyle = GREEN; ctx.lineWidth = 2.5; rr(-110, -28, 220, 56, 28); ctx.stroke(); text('TAP TO START', 0, 8, 22, GREEN, 'center', 800, false); ctx.restore();
+  ctx.strokeStyle = GREEN; ctx.lineWidth = 2.5; rr(-110, -28, 220, 56, 28); ctx.stroke(); text('PLACE YOUR WAGER', 0, 8, 19, GREEN, 'center', 800, false); ctx.restore();
   text('drag / ← → to move   ·   M = mute   ·   P = pause', W / 2, 522, 12, '#7f93c9', 'center', 600, false);
-  text('BEST  ' + best, W / 2, 556, 18, GOLD);
-  text(PF.enabled ? (PF.ogp ? 'play.fun leaderboard ON' : 'connecting to play.fun…') : 'PRACTICE MODE', W / 2, 584, 12, '#5f729f', 'center', 700, false);
-  text("Not financial advice. It's a game.", W / 2, 624, 10, '#4b5c88', 'center', 600, false);
+  text(bank.bal > 0 ? 'BANKROLL  ' + fmt(bank.bal) + ' pts' : 'BUSTED FOR TODAY', W / 2, 554, 18, bank.bal > 0 ? GOLD : RED);
+  text('daily bankroll resets in ' + fmtClock(msToReset()) + ' (00:00 UTC)', W / 2, 572, 10, '#7f93c9', 'center', 600, false);
+  text(PF.enabled ? (PF.ogp ? 'play.fun leaderboard ON' : 'connecting to play.fun…') : 'STANDALONE · LEADERBOARD OFF', W / 2, 592, 11, '#5f729f', 'center', 700, false);
+  text("Points only. No real money. Not financial advice.", W / 2, 624, 10, '#4b5c88', 'center', 600, false);
 }
 function drawOver() {
-  const k = clamp(overT / 0.35, 0, 1); ctx.fillStyle = 'rgba(4,6,14,' + (0.72 * k) + ')'; ctx.fillRect(0, 0, W, H);
+  const k = clamp(overT / 0.35, 0, 1); ctx.fillStyle = 'rgba(4,6,14,' + (0.8 * k) + ')'; ctx.fillRect(0, 0, W, H);
   ctx.save(); ctx.globalAlpha = k; ctx.translate(0, (1 - k) * 30);
-  if (G.closed) text('MARKET CLOSED', W / 2, 150, 42, GOLD); else text('RUGGED', W / 2, 150, 54, RED);
-  text(String(G.score).replace(/\B(?=(\d{3})+(?!\d))/g, ','), W / 2, 240, 64, '#fff');
-  text(newBest ? '★ NEW BEST ★' : 'BEST ' + best, W / 2, 272, 18, newBest ? GOLD : '#9fb3e8');
-  const rows = [['Survived', Math.floor(G.t) + 's'], ['Green candles', G.caught], ['Best streak', G.bestStreak], ['Close calls', G.dodged], ['Rugs dodged', G.rugs], ['Bull runs', G.bullCount]];
-  rows.forEach((r, i) => { text(r[0], 80, 322 + i * 26, 14, '#8fa3d9', 'left', 600, false); text(String(r[1]), W - 80, 322 + i * 26, 15, '#fff', 'right', 800, false); });
-  if (PF.statusT > 0) text(PF.status, W / 2, 500, 12, GREEN, 'center', 700, false);
-  else if (PF.enabled && PF.unsaved > 0) text('saving score to play.fun…', W / 2, 500, 12, '#8fa3d9', 'center', 700, false);
-  if (overT > 0.4) { const p = 1 + Math.sin(time * 5) * 0.04; ctx.save(); ctx.translate(W / 2, 560); ctx.scale(p, p);
+  const T = { dead: ['RUGGED', RED, 54], closed: ['MARKET CLOSED', GOLD, 40], cash: ['CASHED OUT', GREEN, 46], max: ['MAX PAYOUT!', GOLD, 44] }[G.reason] || ['ROUND OVER', '#fff', 40];
+  text(T[0], W / 2, 96, T[2], T[1]);
+  const mc = G.final >= 1 ? GREEN : G.final >= 0.5 ? GOLD : RED;
+  text(G.final.toFixed(2) + 'x', W / 2, 168, 62, mc);
+  if (newBest && G.final > 1) text('★ BEST MULTIPLIER ★', W / 2, 190, 13, GOLD, 'center', 800, false);
+  if (G.practice) {
+    text('PRACTICE ROUND — bankroll unchanged', W / 2, 232, 15, '#cfd8ff', 'center', 700, false);
+    text('At ' + G.final.toFixed(2) + 'x a 100-pt stake would return ' + Math.floor(100 * G.final), W / 2, 254, 12, '#8fa3d9', 'center', 600, false);
+  } else if (G.rolled) {
+    text('00:00 UTC passed mid-round — round not counted', W / 2, 232, 13, RED, 'center', 700, false);
+  } else {
+    text('STAKE ' + fmt(G.stake) + '   →   PAYOUT ' + fmt(G.payout), W / 2, 224, 14, '#cfd8ff', 'center', 700, false);
+    text((G.net >= 0 ? '+' : '−') + fmt(G.net) + ' pts', W / 2, 262, 30, G.net > 0 ? GREEN : G.net < 0 ? RED : '#fff');
+    text('BANKROLL  ' + fmt(G.balAfter) + ' pts' + (G.capped ? '  · TABLE LIMIT' : ''), W / 2, 290, 15, GOLD, 'center', 800, false);
+  }
+  const rows = [['Survived', Math.floor(G.t) + 's'], ['Green candles', G.caught], ['Best streak', G.bestStreak], ['Rugs dodged', G.rugs], ['Highest multiplier', G.peakM.toFixed(2) + 'x']];
+  rows.forEach((r, i) => { text(r[0], 80, 332 + i * 24, 13, '#8fa3d9', 'left', 600, false); text(String(r[1]), W - 80, 332 + i * 24, 14, '#fff', 'right', 800, false); });
+  text("TODAY'S PEAK " + fmt(bank.peak || 0) + ' · resets in ' + fmtClock(msToReset()), W / 2, 468, 11, '#7f93c9', 'center', 700, false);
+  if (PF.statusT > 0) text(PF.status, W / 2, 488, 12, GREEN, 'center', 700, false);
+  else if (PF.enabled && PF.busy) text('saving score to play.fun…', W / 2, 488, 12, '#8fa3d9', 'center', 700, false);
+  if (overT > 0.4) { const p = 1 + Math.sin(time * 5) * 0.04; ctx.save(); ctx.translate(W / 2, 552); ctx.scale(p, p);
     ctx.fillStyle = 'rgba(25,240,160,0.15)'; rr(-120, -28, 240, 56, 28); ctx.fill(); ctx.strokeStyle = GREEN; ctx.lineWidth = 2.5; rr(-120, -28, 240, 56, 28); ctx.stroke();
-    text('TAP TO RETRY', 0, 8, 22, GREEN, 'center', 800, false); ctx.restore(); text('space / enter', W / 2, 612, 11, '#5f729f', 'center', 600, false); }
+    text(bank.bal > 0 ? 'NEXT WAGER' : 'BACK TO THE TABLE', 0, 8, 20, GREEN, 'center', 800, false); ctx.restore(); text('space / enter', W / 2, 604, 11, '#5f729f', 'center', 600, false); }
   ctx.restore();
 }
 function drawPause() {
@@ -658,14 +861,15 @@ function drawPause() {
 }
 
 /* ───────────────────────── main loop ───────────────────────── */
-let last = performance.now();
+let last = performance.now(), lastDayCheck = 0;
 function frame(now) {
   requestAnimationFrame(frame);
   let dt = Math.min(0.033, (now - last) / 1000); last = now; time += dt;
   try { feedUpdate(dt); } catch (e) {}
+  if (time - lastDayCheck > 0.5) { lastDayCheck = time; try { checkDay(); } catch (e) {} }
   if (PF.statusT > 0) PF.statusT -= dt;
   if (state === 'play') update(dt);
-  else if (state === 'title') { G.t += dt * 0; demoUpdate(dt); }
+  else if (state === 'title' || state === 'bet') { demoUpdate(dt); }
   else if (state === 'over') { overT += dt; G.shake = Math.max(0, G.shake - dt * 40); G.flash = Math.max(0, G.flash - dt * 1.6); G.cands.forEach(c => c.y += speed() * dt * 0.15); }
   if (state !== 'pause') updateFx(dt);
   const sp = state === 'pause' ? 0 : (state === 'over' ? 60 : speed());
@@ -673,13 +877,13 @@ function frame(now) {
   const sh = G.shake; ctx.save(); if (sh > 0) ctx.translate(rand(-sh, sh) * 0.6, rand(-sh, sh) * 0.6);
   drawBackground(sp, state === 'pause' ? 0 : dt);
   for (const c of G.cands) drawCand(c);
-  if (state !== 'title') drawPlayer();
+  if (state === 'play' || state === 'pause' || state === 'over') drawPlayer();
   drawFx(); ctx.restore();
   if (G.flash > 0) { ctx.globalAlpha = G.flash * 0.6; ctx.fillStyle = G.flashCol; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; }
   // vignette
   const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, H * 0.75); v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,0.45)'); ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
-  if (state === 'play' || state === 'pause' || state === 'over') drawHUD();
-  if (state === 'title') drawTitle(); else if (state === 'over') drawOver(); else if (state === 'pause') drawPause();
+  if (state === 'play' || state === 'pause') drawHUD();
+  if (state === 'title') drawTitle(); else if (state === 'bet') drawBet(); else if (state === 'over') drawOver(); else if (state === 'pause') drawPause();
 }
 // title screen: falling candles only
 let demoT = 0;
@@ -692,12 +896,12 @@ function demoUpdate(dt) {
 const keys = {};
 function toLogicalX(e) { const r = cv.getBoundingClientRect(); return (e.clientX - r.left) / r.width * W; }
 function toLogicalY(e) { const r = cv.getBoundingClientRect(); return (e.clientY - r.top) / r.height * H; }
-function hitCoinAt(x, y) { return coinChipBoxes().find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h); }
+function hitCoinAt(x, y, boxes) { return (boxes || coinChipBoxes()).find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h); }
 let drag = null;
 function tapAction() {
   audioInit();
-  if (state === 'title') startRun();
-  else if (state === 'over' && overT > 0.4) startRun();
+  if (state === 'title') enterBet();
+  else if (state === 'over' && overT > 0.4) enterBet();
   else if (state === 'pause') togglePause();
 }
 cv.addEventListener('pointerdown', e => {
@@ -707,20 +911,32 @@ cv.addEventListener('pointerdown', e => {
     const hit = hitCoinAt(x, y);
     if (hit) { setCoin(hit.id); return; }
   }
+  if (state === 'bet') { betPointer(x, y, true); return; }
+  if (state === 'play' && inRect(CASH_R, x, y)) { cashPress(); return; }
   drag = { id: e.pointerId, x0: x, p0: G.px, type: e.pointerType };
   tapAction();
   if (state === 'play') { drag.p0 = G.px; drag.x0 = x; if (e.pointerType === 'mouse') G.target = x; }
 });
 cv.addEventListener('pointermove', e => {
+  if (state === 'bet') { if (BET.drag) betPointer(toLogicalX(e), toLogicalY(e), false); return; }
   if (state !== 'play') return; const x = toLogicalX(e);
   if (e.pointerType === 'mouse') G.target = x;                   // mouse: follow cursor
   else if (drag && drag.id === e.pointerId) G.target = drag.p0 + (x - drag.x0) * 1.15;   // touch: relative drag
 });
-const endDrag = e => { if (drag && drag.id === e.pointerId) drag = null; };
+const endDrag = e => { BET.drag = false; if (drag && drag.id === e.pointerId) drag = null; };
 cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', endDrag);
 addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (['arrowleft', 'arrowright', ' ', 'arrowup', 'arrowdown'].includes(k)) e.preventDefault();
+  if (state === 'bet') {
+    if (/^[0-9]$/.test(k)) { BET.typed = (BET.typed + k).replace(/^0+/, '').slice(0, 7); setStake(+BET.typed || 1, true); sfx.chip(); return; }
+    if (k === 'backspace') { BET.typed = BET.typed.slice(0, -1); setStake(+BET.typed || 1, true); return; }
+    if (k === 'arrowleft') { setStake(BET.stake - 10); return; } if (k === 'arrowright') { setStake(BET.stake + 10); return; }
+    if (k === 'arrowdown') { setStake(BET.stake - 100); return; } if (k === 'arrowup') { setStake(BET.stake + 100); return; }
+    if (k === 'enter' || k === ' ') { if (!e.repeat) startRound(); return; }
+    if (k === 'escape') { state = 'title'; return; }
+  }
+  if (state === 'play' && k === 'c' && !e.repeat) { cashPress(); return; }
   if (state === 'title') {
     if (k === 'arrowleft' || k === 'a') { setCoin(COIN_ORDER[(COIN_ORDER.indexOf(FEED.coin) + 2) % 3]); return; }
     if (k === 'arrowright' || k === 'd') { setCoin(COIN_ORDER[(COIN_ORDER.indexOf(FEED.coin) + 1) % 3]); return; }
@@ -742,7 +958,10 @@ addEventListener('blur', () => { if (state === 'play') togglePause(); });
 window.__pd = {
   get state() { return state; }, get G() { return G; }, PF, startRun, W, H, PY,
   skip(t) { G.t += t; }, setBest(v) { best = v; },
-  FEED, pRed, baseRed, setCoin, coinChipBoxes, feedApplyPrice, feedMock, feedGoOffline, LIVE_MARKER
+  FEED, pRed, baseRed, setCoin, coinChipBoxes, feedApplyPrice, feedMock, feedGoOffline, LIVE_MARKER,
+  get bank() { return bank; }, BET, BL, CASH_R, enterBet, startRound, endRound, cashOut, cashPress, checkDay, switchIdentity, setStake, addMult, hash53, bankSave, bankLoad,
+  setClock(ms) { clockOffset = ms; }, msToReset, utcDay, fmt, bankKey,
+  consts: { START_BANK, BANK_CAP, M_START, M_CAP, M_GREEN, M_WHALE, M_RED, M_RUG, M_CLOSE, M_BULLSTART, M_DRAIN }
 };
 
 initPlayFun();
