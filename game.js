@@ -3,6 +3,7 @@
 (() => {
 'use strict';
 const CFG = window.REKTROCKET_CONFIG || window.PUMPDODGE_CONFIG || {};
+const Bd = window.RektBoard;   // shared live board (board.js): the candle stream is a pure function of (coin, UTC time)
 const W = 360, H = 640;           // logical portrait resolution
 const COLS = 6, CW = W / COLS;
 const PY = 548, PR = 17;          // player y and hitbox radius (rocket is ~20% bigger than the old 15px coin; hitbox is the body, not the flame)
@@ -10,7 +11,7 @@ const GREEN = '#19f0a0', RED = '#ff3b5c', GOLD = '#ffd24a', CYAN = '#5be7ff';
 const TIME_LIMIT = 180;   // seconds: "market close" — hard cap so every session is 1–3 minutes
 // localStorage keys keep the original pumpdodge_* names so existing bankrolls, mute, pid, and coin picks still load.
 const LS_BEST = 'pumpdodge_bestmult_v1';
-// Wager rules (points only — no real money, nothing is bought or sold)
+// Wager rules (REKT FUEL only — a free in-game score, no real money, nothing is bought or sold)
 const START_BANK = 1000;          // daily bankroll per player, resets 00:00 UTC
 const BANK_CAP = 500000;          // table limit on the daily balance
 const M_START = 0, M_CAP = 100;   // LEVERAGE (internally still 'rm'): starts at 0x, absolute max 100x (3 lives); see lifeCap()
@@ -26,10 +27,10 @@ const M_RUG = 7 * GREEN_UNIT, M_RUG_PCT = 0;
 const M_CLOSE = 0.15 * GREEN_UNIT, M_BULLSTART = 6 * GREEN_UNIT, M_BULL_PCT = 0, M_DRAIN = 0.06 * GREEN_UNIT;
 // Leveraged candles: reward = additive×gainF + current×pct (pct is not streak-scaled).
 // 3x is a juicy bump, 10x a solid jump, 100x a huge leap — life caps still apply.
-// Long / short call, settled as leveraged % of the wager (points only).
+// Long / short call, settled as leveraged % of the wager (REKT FUEL only).
 const PICK_MARKER = 'LEVERAGE-CALL-v1';
 const CAP_HOLD_MARKER = 'CAP-HOLD-v1';
-const CALM_EVERY = 60, CALM_DUR = 5.5, CALM_LIQ_LEAD = 1.4;   // SAFE ZONE every 60 s of play: ~5.5 s with no candles of any kind
+const CALM_EVERY = 60, CALM_DUR = Bd.T.CALM_DUR;   // SAFE ZONE = the first 5.5 s of every UTC minute (shared by everyone on the board)
 const LEV_ADD = { 3: BOOST[3], 10: BOOST[10], 100: BOOST[100] };              // boost candles: full +3 / +10 / +100, not 3×GREEN_UNIT
 const LEV_PCT = { 3: 0, 10: 0, 100: 0 };
 const LEV_P3 = 0.12;          // per normal row, 3x green (easy)
@@ -44,10 +45,6 @@ const SPEED_KNEE = 10;        // leverage at or below this: original speed
 const SPEED_MAX = 1.90;       // speed factor at 100x
 const SPEED_EASE_DOWN = 1.0;  // seconds time-constant when leverage drops
 const SPEED_EASE_UP = 0.35;   // faster ease-in after a gain
-const LEV_P100 = 0.30;        // per-round chance a 100x cage is even allowed
-const LEV100_T0 = 45, LEV100_TSPAN = 45;  // only after a random time in 45–90s
-const LEV100_RM = 30 * GREEN_UNIT, LEV100_STREAK = 12;  // need leverage ≥3.0x (≈30 greens or a 3x boost) or streak ≥12
-const CAGE_ROWS = 5, CAGE_FALL = 1.22, CAGE_GAP_W = 2, CAGE_RED_W = 22;
 const BANK_SALT = 'pd1|candles|';
 const LS_COIN = 'pumpdodge_coin_v1';
 const WAGER_MARKER = 'WAGER-BANK-v1';
@@ -161,12 +158,6 @@ function applyMarketEvents() {
       if (G.bull <= 0 && G.bullNext - G.streak > 8) G.bullNext = Math.max(G.streak + 8, G.bullNext - 8);
     }
   } else if (intensity < 0.4) G._pumpLatch = 0;
-  if (intensity < -0.85) {
-    if (!G._dumpLatch) {
-      G._dumpLatch = 1;
-      if (G.rugWarn <= 0 && G.rugT > 7) G.rugT = Math.max(6, G.rugT - 7);
-    }
-  } else if (intensity > -0.4) G._dumpLatch = 0;
 }
 function withTO(p, ms) { return Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error('timeout')), ms))]); }
 async function restPrice(id) {
@@ -267,6 +258,7 @@ function setCoin(id) {
 function feedInit() {
   if (window.__NO_FEED || /[?&]feed=off\b/.test(location.search)) { feedMock([], { offline: true }); return; }   // demo / test mode: no network price feed
   if (FEED.mock) return;
+  syncClock(); setInterval(syncClock, 600000);   // shared UTC clock for the live board
   FEED.startedAt = Date.now();
   bindQuote();
   feedRest();
@@ -462,9 +454,26 @@ async function flushScore() {
   finally { PF.busy = false; }
 }
 
-/* ───────────────────────── daily bankroll (points only) ───────────────────────── */
+/* ───────────────────────── daily bankroll (REKT FUEL only) ───────────────────────── */
 let clockOffset = 0;                              // test hook: shifts "now" to check the 00:00 UTC reset
-const nowMs = () => Date.now() + clockOffset;
+let netSkew = 0, netSkewAt = 0;                   // measured (server time − device time); keeps every player on the same UTC clock
+const nowMs = () => Date.now() + clockOffset + netSkew;
+// Keep every player on one UTC clock: ask Coinbase's public /time endpoint (CORS-open) a few times, keep the sample with the
+// shortest round trip and assume the reply was stamped half-way. A device clock that is off by seconds would otherwise shift that
+// player's board. Failure (offline / blocked) just leaves netSkew at 0 — the device clock is used as is.
+async function syncClock() {
+  if (window.__NO_FEED || /[?&]feed=off\b/.test(location.search) || !window.fetch) return;
+  let best = null;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const t0 = Date.now(), r = await withTimeout(fetch('https://api.exchange.coinbase.com/time', { cache: 'no-store' }), 2500), j = await r.json(), t1 = Date.now();
+      const srv = Number(j && j.epoch) * 1000; if (!(srv > 1.6e12)) continue;
+      const rtt = t1 - t0, skew = srv - (t0 + t1) / 2;
+      if (!best || rtt < best.rtt) best = { rtt, skew };
+    } catch (e) { /* ignore */ }
+  }
+  if (best && best.rtt < 2500) { netSkew = Math.abs(best.skew) < 400 ? 0 : best.skew; netSkewAt = Date.now(); }   // under 0.4 s: leave it alone
+}
 const utcDay = (t0) => new Date(t0 == null ? nowMs() : t0).toISOString().slice(0, 10);
 function msToReset() { const n = nowMs(), d = new Date(n); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1) - n; }
 function fmtClock(ms) { const s = Math.max(0, Math.floor(ms / 1000)), p = v => String(v).padStart(2, '0'); return p(Math.floor(s / 3600)) + ':' + p(Math.floor(s % 3600 / 60)) + ':' + p(s % 60); }
@@ -547,7 +556,7 @@ function judgePick(openP, closeP, pick) {
   return { state: cpct > 0 ? 'right' : 'wrong', pct, cpct };
 }
 // Step 1: LEVERAGE × %MOVE (signed by the call) = LEVERAGED %  (a loss is capped at −100% of the wager)
-// Step 2: LEVERAGED % × WAGER = POINTS.  Return = wager + points, never below 0.  Flat / no price = 0 points.  Liquidation = −100%.
+// Step 2: LEVERAGED % × WAGER = REKT FUEL won or lost.  Return = wager + FUEL won, never below 0.  Flat / no price = 0 FUEL.  Liquidation = −100%.
 function settlePayout(stake, lev, j, liq) {
   if (liq) return { pay: 0, pnl: -stake, levPct: -100, cpct: j.cpct };
   if (j.state !== 'right' && j.state !== 'wrong') return { pay: stake, pnl: 0, levPct: 0, cpct: j.cpct || 0 };
@@ -563,8 +572,8 @@ function pickLive() {      // where the round stands right now vs the open price
 }
 function newGame() {
   return { t: 0, score: 0, lives: 3, streak: 0, bestStreak: 0, shield: false, invuln: 0, bull: 0, bullNext: 25, bullCount: 0,
-    cands: [], parts: [], texts: [], shake: 0, flash: 0, flashCol: '#fff', spawnT: 0.6, rugT: 17, rugWarn: 0, rugGap: 2, gapCol: 2,
-    px: W / 2, vx: 0, target: W / 2, hist: [100], histT: 0, rm: M_START, peakM: M_START, stake: 0, practice: false, reason: '', day: utcDay(), cashArm: 0, hitCap: false, pick: null, pickRes: null, pct: null, cpct: null, levPct: 0, calmPh: 'none', calmT: 0, nextCalm: CALM_EVERY, calmN: 0, final: 1, payout: 0, net: 0, caught: 0, dodged: 0, rugs: 0, hitstop: 0, combo: 0, banner: '', bannerT: 0, rugPending: false, capFlash: 0, capUp: 0, crashT: 0, crashFrom: M_START, crashDur: 0, speedF: 1, maxSpeed: 1, redsHit: 0, trapsHit: 0, trapsDodged: 0, lg: { 3: 0, 10: 0, 100: 0 }, dias: 0, shieldSaves: 0, liqs: 0, path: { p: [], m: [] }, pathT: 0, open: null, closeInfo: null, card: null, pack: null, lev100: false, lev100Ok: Math.random() < LEV_P100, lev100At: LEV100_T0 + Math.random() * LEV100_TSPAN, trapCD: 0, cageUntil: 0, cageGaps: null, liqCD: 0, liqWarns: [], liqSeqT: 0, liqFast: false, liqKill: false, liqBits: [], liqCracks: [], exploded: false };
+    cands: [], parts: [], texts: [], shake: 0, flash: 0, flashCol: '#fff', rugWarn: 0, rugGap: 2, w0: null, cur: null, joined: false,
+    px: W / 2, vx: 0, target: W / 2, hist: [100], histT: 0, rm: M_START, peakM: M_START, stake: 0, practice: false, reason: '', day: utcDay(), cashArm: 0, hitCap: false, pick: null, pickRes: null, pct: null, cpct: null, levPct: 0, calmPh: 'none', calmT: 0, nextCalm: 60, calmN: 0, final: 1, payout: 0, net: 0, caught: 0, dodged: 0, rugs: 0, hitstop: 0, combo: 0, banner: '', bannerT: 0, rugPending: false, capFlash: 0, capUp: 0, crashT: 0, crashFrom: M_START, crashDur: 0, speedF: 1, maxSpeed: 1, redsHit: 0, trapsHit: 0, trapsDodged: 0, lg: { 3: 0, 10: 0, 100: 0 }, dias: 0, shieldSaves: 0, liqs: 0, path: { p: [], m: [] }, pathT: 0, open: null, closeInfo: null, card: null, pack: null, lev100: false, liqWarns: [], liqSeqT: 0, liqFast: false, liqKill: false, liqBits: [], liqCracks: [], exploded: false };
 }
 G = newGame();
 const level = () => Math.floor(G.t / 12);
@@ -574,6 +583,7 @@ function speedTarget(rm) {
   const t = clamp((rm - SPEED_KNEE) / (M_CAP - SPEED_KNEE), 0, 1);
   return 1 + (SPEED_MAX - 1) * Math.pow(t, 1.25);
 }
+// "Warp" is VISUAL only now (background streaks, the SPEED DEMON stat): the candles fall at the shared world speed for everyone.
 function tickSpeedF(dt) {
   if (!G) return 1;
   const tgt = speedTarget(G.rm);
@@ -585,36 +595,19 @@ function tickSpeedF(dt) {
   return G.speedF;
 }
 function speedMult() { return (G && G.speedF) || 1; }
-function moveBoost() { return 1 + (speedMult() - 1) * MOVE_BOOST_K; }
-function latSpeed() { return LAT_BASE * moveBoost(); }
-function baseFall() { return Math.min(630, 250 + ((G && G.t) || 0) * 2.3) + (G && G.bull > 0 ? 70 : 0); }
-const speed = () => baseFall() * speedMult();
-const rowInterval = () => Math.max(0.27, 0.8 - G.t * 0.0045) / Math.max(0.5, speedMult());
-function planFallSpeed() { return baseFall() * Math.max(speedMult(), speedTarget(G && G.rm)); }
-function cageRowDy() {
-  const vFall = planFallSpeed() * CAGE_FALL;
-  return Math.max(84, Math.ceil((CW + LAT_PAD) / Math.max(80, latSpeed()) * vFall));
-}
-function lev100Ready() {
-  return !!(G && !G.lev100 && G.lev100Ok && G.t >= (G.lev100At || LEV100_T0) && (G.rm >= LEV100_RM || G.streak >= LEV100_STREAK)
-    && !(G.rugWarn > 0 || G.rugPending || G.rugT < 3.5));
-}
-let RED_EASE = 0;   // balance knob: shifts the red-candle share down (see README balance section)
-const baseRed = () => clamp(0.28 + (G ? G.t : 0) * 0.0028 - RED_EASE, 0.12, 0.62);
-function pRed() {
-  if (!FEED.live || FEED.offline || !FEED.hasMomentum) return baseRed();
-  const shift = clamp(FEED.smoothed / coinCfg().scalePct, -1, 1) * 0.25;
-  return clamp(0.50 - shift, 0.25, 0.75);
-}
+function moveBoost() { return 1; }                       // the rocket's steering no longer speeds up: the board speed is shared
+function latSpeed() { return LAT_BASE; }
+const inRoundState = () => state === 'play' || state === 'pause' || state === 'liqseq';
+function baseFall() { return (G && G.w0 != null && inRoundState()) ? Bd.vAt(Bd.secOf(wtNow())) : Bd.vAt(0); }   // shared world fall speed
+const speed = () => baseFall() * speedMult();            // only used for background / demo motion; candles use board.js yAt
+const baseRed = () => Bd.baseRed(Bd.secOf(wtNow()));
+function pRed() { return Bd.pRed(Bd.secOf(wtNow()), 0); }
 const streakF = () => 1 + 0.25 * Math.min(6, Math.floor(G.streak / 5));            // streak scales gains: x1 … x2.5
 const gainF = () => streakF() * (G.bull > 0 ? 2 : 1);                              // bull run doubles additive gains
 const lifeCap = (n) => CAP_AT[clamp(n == null ? (G && G.lives) || 0 : n, 0, 3)];
 const redLoss = (rm) => Math.max(M_RED_FLAT, (rm || 0) * M_RED_FRAC);
 const growth = (add, pct) => add * gainF() + (G.rm || 0) * pct * streakF();         // % growth uses streak, not the bull 2x
-function momUnit() {
-  if (!FEED.live || FEED.offline || !FEED.hasMomentum) return 0;
-  return clamp(FEED.smoothed / coinCfg().scalePct, -1, 1);
-}
+function momUnit() { return G && G.cur ? G.cur.bias(wtNow()) : 0; }   // the shared quantized market bias (−1…1) for this moment
 function levGain(lev) {
   return (LEV_ADD[lev] || 0);      // 3x / 10x / 100x boost = exactly 3 / 10 / 100 units
 }
@@ -624,21 +617,7 @@ function trapLoss(lev, rm) {
   return Math.max(BOOST[3], (rm || 0) * 0.50);                       // 3x trap: max(3, 50%)
 }
 function isGreen(c) { return c.type === 'g' || c.type === 'whale' || c.type === 'dia'; }
-function pathNeed() { return 2 * PR + PATH_PAD; }          // 54px at PR=17
-function gapClearance(xL, wL, xR, wR) {
-  // Free space between the collision boxes of two bodies (or a wall if w is 0).
-  const left = (wL > 0) ? (xL + wL / 2 + PR * 0.78) : (PR + 2);
-  const right = (wR > 0) ? (xR - wR / 2 - PR * 0.78) : (W - PR - 2);
-  return right - left;
-}
-function laneClearance(gapCol, gapW, redW) {
-  // 2-col (or more) empty lane from gapCol, reds of width redW in the neighbouring columns.
-  const leftCol = gapCol - 1, rightCol = gapCol + gapW;
-  const xL = leftCol >= 0 ? leftCol * CW + CW / 2 : 0;
-  const xR = rightCol < COLS ? rightCol * CW + CW / 2 : W;
-  const wL = leftCol >= 0 ? redW : 0, wR = rightCol < COLS ? redW : 0;
-  return gapClearance(xL, wL, xR, wR);
-}
+const pathNeed = Bd.pathNeed, laneClearance = Bd.laneClearance;
 
 const BET = { stake: 100, typed: '', drag: false, pick: 'long' };
 function clampStake() { BET.stake = bank.bal <= 0 ? 0 : clamp(Math.round(BET.stake || 1), 1, bank.bal); }
@@ -668,7 +647,7 @@ function startRound() {
   checkDay();
   const practice = bank.bal <= 0;
   const stake = practice ? 0 : clamp(Math.round(BET.stake || 1), 1, bank.bal);
-  if (!practice) { bank.bal = round2(bank.bal - stake); if (bank.bal < 1) bank.bal = 0; bank.lastStake = stake; bankSave(); }   // sub-1-point dust is swept so 'busted' is always exactly 0   // stake leaves the bankroll up front
+  if (!practice) { bank.bal = round2(bank.bal - stake); if (bank.bal < 1) bank.bal = 0; bank.lastStake = stake; bankSave(); }   // sub-1-FUEL dust is swept so 'busted' is always exactly 0   // stake leaves the bankroll up front
   startRun();
   G.stake = stake; G.practice = practice; G.day = bank.day;
   if (!practice) sfx.allin(); else sfx.start();
@@ -678,309 +657,77 @@ function startRun() {
   G.px = G.target = W / 2; sfx.start(); banner('GO!\nTHE ROCKET ALWAYS WANTS\nGREEN CANDLES', 2.4);
   G.pick = BET.pick === 'short' ? 'short' : 'long';
   { const pp = priceNow(); G.open = { p: pp, coin: FEED.coin, ts: Date.now() }; G.path.p.push(pp); G.path.m.push(G.rm); }
+  G.w0 = worldNow(); G.cur = makeCursor(FEED.coin); G.joined = false; G.boardCoin = FEED.coin;   // join the live board for this coin at the current UTC time
+  boardAdvance();   // everything already falling at this moment appears (pre-existing candles near the rocket are harmless for ~1 s)
   if (PF.ogp) refreshDaily();
 }
 function banner(t, d = 1.2) { G.banner = t; G.bannerT = d; G.bannerD = d; }
 
-/* ───────────────────────── spawning ───────────────────────── */
-function addCand(type, x, y, extra) {
-  // w/h are the rectangular BODY. Wicks are visual only and are not part of the hitbox.
-  const c = { type, x, y, w: ri(20, 28), h: ri(22, 62), wickUp: 0, wickDn: 0, passed: false, near: false, seed: Math.random() * 6.28 };
-  const roll = Math.random();
-  if (roll < 0.10) { c.h = ri(3, 9); c.wickUp = ri(12, 28); c.wickDn = ri(12, 28); }             // doji
-  else if (roll < 0.22) {                                                                      // pin bar / long wick
-    if (type === 'r') { c.wickUp = ri(Math.floor(c.h * 0.7), Math.floor(c.h * 1.5) + 8); c.wickDn = ri(3, 10); }
-    else { c.wickDn = ri(Math.floor(c.h * 0.7), Math.floor(c.h * 1.5) + 8); c.wickUp = ri(3, 10); }
-  } else { c.wickUp = ri(4, Math.max(8, Math.floor(c.h * 0.7))); c.wickDn = ri(4, Math.max(8, Math.floor(c.h * 0.7))); }
-  if (type === 'whale') { c.w = 42; c.h = 70; c.wickUp = ri(8, 22); c.wickDn = ri(10, 28); }
-  if (type === 'dia') { c.w = 26; c.h = 26; c.wickUp = 10; c.wickDn = 10; }
-  if (type === 'rug') { c.w = CW - 8; c.h = 44; c.wickUp = ri(6, 14); c.wickDn = ri(48, 88); }   // long-wick dump
-  if (type === 'liq') { c.w = 34; c.h = 70; c.wickUp = 16; c.wickDn = 18; c.x0 = c.x; }
-  if (extra) Object.assign(c, extra);
-  if (c.lev) {
-    if (c.lev >= 100) { c.w = 32; c.h = 64; c.wickUp = ri(10, 22); c.wickDn = ri(10, 24); }
-    else if (c.lev >= 10) { c.w = 30; c.h = 54; c.wickUp = ri(8, 20); c.wickDn = ri(8, 20); }
-    else { c.w = 28; c.h = 48; }
-  }
+/* ───────────────────────── shared live board ─────────────────────────
+   Candles are NOT generated by the player's game any more. board.js turns (coin, absolute UTC time) into a seeded
+   schedule, so every player on the same coin at the same moment sees the same candles, rug pulls, 100x cages,
+   liquidations and safe zones. The round just *joins* that stream at the current time: G.w0 is the world time (seconds)
+   at launch and the world time now is G.w0 + G.t. Candle y is a pure function of world time (board.js yAt).
+   Nothing the player does (leverage, lives, streak, position) changes what spawns. */
+const BOARD_MARKER = 'BOARD-LIVE-v1';
+const REKT_FUEL_MARKER = 'REKT-FUEL-v1';
+const LIQ_MARKER = 'LIQ-CANDLES-v1';
+const LIQ_SEQ = 1.55;             // "LIQUIDATED" crash sequence before the pack reveal
+const GRACE_Y = PY - 150;         // candles already this close to the rocket when it joins the board can't hit it
+const worldNow = () => nowMs() / 1000;
+const wtNow = () => (G.w0 != null ? G.w0 + G.t : worldNow());
+let boardLogOn = false;
+let priceAtFn = (coin, absSec) => {   // price at the open of a UTC second from the feed's per-second candles (null if unknown)
+  const Q = FEED.quotes[coin]; if (!Q || !Q.ohlc.length) return null;
+  const want = (absSec * 1000) - netSkew;   // the feed stamps ticks with the device clock
+  let prev = null;
+  for (const b of Q.ohlc) { if (b.t === Math.floor(want / 1000) * 1000) return b.o; if (b.t < want) prev = b; else break; }
+  return prev ? prev.c : null;
+};
+Bd.hooks = { bias: null };
+function makeCursor(coin) { const cur = new Bd.Cursor(coin, (c, sec) => priceAtFn(c, sec)); if (Bd.hooks.bias) cur.biasFn = Bd.hooks.bias; return cur; }
+function addCand(type, x, y, extra) {   // local (non-shared) candle: title demo, tests, staged scenes
+  const c = Bd.mk(Math.random, type, x, y, extra); G.cands.push(c); return c;
+}
+function pickTrapLev() { return Bd.T.TRAP_MIX[ri(0, Bd.T.TRAP_MIX.length - 1)]; }
+function injectCand(it, wt, replay) {
+  const spec = it.c, c = Object.assign({}, spec, { ts: it.t, y0: spec.y });
+  c.y = Bd.yAt(c, wt);
+  if (c.y > H + 120) return null;                                   // already scrolled past (we joined late)
+  if (G.bull > 0 && c.type === 'r' && c.plain) { c.type = 'g'; c.bullG = true; c.lev = 0; }   // bull run turns plain reds green for this player
+  if (replay && c.y > GRACE_Y) c.grace = true;
   G.cands.push(c);
+  if (c.cage) G.lev100 = true;
+  if (boardLogOn) (G.spawnLog = G.spawnLog || []).push([+it.t.toFixed(3), c.type, +spec.x.toFixed(2), +spec.y.toFixed(2), c.w, c.h, c.lev || 0, c.fall || 1]);
   return c;
 }
-function pickTrapLev() { return LEV_TRAP_MIX[ri(0, LEV_TRAP_MIX.length - 1)]; }
-
-// 100x green inside a 5-row zig-zag red cage. The 2-col lane shifts by exactly one
-// column between rows; the 100x sits in the overlap so the path is always reachable
-// at the current fall and lateral speed. At most once per eligible round (see lev100Ready).
-function validateCagePlan(plan) {
-  if (!plan || !plan.gaps) return { ok: false, reason: 'empty' };
-  const gapW = plan.gapW || CAGE_GAP_W, redW = plan.redW || CAGE_RED_W, need = pathNeed();
-  const vFall = planFallSpeed() * (plan.fall || CAGE_FALL);
-  const lat = latSpeed();
-  const minDy = (CW + LAT_PAD) / Math.max(80, lat) * vFall;
-  if ((plan.dy || 0) + 1e-6 < minDy) return { ok: false, reason: 'dy', minDy, dy: plan.dy };
-  if (plan.gaps.length !== CAGE_ROWS) return { ok: false, reason: 'rows' };
-  for (let i = 0; i < plan.gaps.length; i++) {
-    const g = plan.gaps[i];
-    if (g < 0 || g > COLS - gapW) return { ok: false, reason: 'bounds' };
-    if (laneClearance(g, gapW, redW) < need) return { ok: false, reason: 'clear' };
-    if (i && Math.abs(g - plan.gaps[i - 1]) !== 1) return { ok: false, reason: 'shift' };
-  }
-  const mid = plan.levRow != null ? plan.levRow : 2;
-  const gMid = plan.gaps[mid], gPrev = plan.gaps[mid - 1];
-  const overlap = [];
-  for (let c = gMid; c < gMid + gapW; c++) if (c >= gPrev && c < gPrev + gapW) overlap.push(c);
-  if (!overlap.includes(plan.levCol)) return { ok: false, reason: 'levCol' };
-  for (const tr of plan.traps || []) {
-    const g = plan.gaps[tr.row];
-    if (tr.col >= g && tr.col < g + gapW) return { ok: false, reason: 'trapInLane' };
-    if (tr.lev >= 100) return { ok: false, reason: 'liqTrap' };
-  }
-  return { ok: true, minDy, need, clear: laneClearance(gMid, gapW, redW), overlap, lat, vFall };
+function applyBoardItem(it, wt, joinLag) {
+  const age = wt - it.t, fresh = age < 0.5 && !joinLag;
+  if (it.kind === 'cand') injectCand(it, wt, joinLag);
+  else if (it.kind === 'rugwarn') {
+    const left = it.dur - age; if (left <= 0) return;
+    G.rugWarn = left; G.rugGap = it.gap;
+    if (fresh) { sfx.warn(); banner('RUG PULL INCOMING!', 1.4); flash(RED, 0.2); }
+  } else if (it.kind === 'rugrow') { if (age < 3) G.rugPending = true; if (fresh) shake(5); }
+  else if (it.kind === 'liqwarn') {
+    if (age >= it.dur) return;
+    (G.liqWarns = G.liqWarns || []).push({ col: it.col, x: it.x, t: Math.max(0, age), dur: it.dur, born: G.t });
+    if (fresh) sfx.liqWarn();
+  } else if (it.kind === 'cageflag') { G.lev100 = true; }
+  if (boardLogOn && it.kind !== 'cand') (G.spawnLog = G.spawnLog || []).push([+it.t.toFixed(3), it.kind, it.gap != null ? it.gap : (it.col != null ? it.col : 0)]);
 }
-function planCage100() {
-  const gapW = CAGE_GAP_W, redW = CAGE_RED_W, dy = cageRowDy(), fall = CAGE_FALL, n = CAGE_ROWS;
-  for (let attempt = 0; attempt < 32; attempt++) {
-    const gaps = [];
-    let g = ri(0, COLS - gapW);
-    gaps.push(g);
-    for (let r = 1; r < n; r++) {
-      const opts = [];
-      if (g - 1 >= 0) opts.push(g - 1);
-      if (g + 1 <= COLS - gapW) opts.push(g + 1);
-      if (!opts.length) break;
-      g = opts[ri(0, opts.length - 1)];
-      gaps.push(g);
-    }
-    if (gaps.length !== n) continue;
-    const levRow = 2, gMid = gaps[levRow], gPrev = gaps[levRow - 1];
-    const overlap = [];
-    for (let c = gMid; c < gMid + gapW; c++) if (c >= gPrev && c < gPrev + gapW) overlap.push(c);
-    if (!overlap.length) continue;
-    const levCol = overlap[ri(0, overlap.length - 1)];
-    const traps = [];
-    const maybeTrap = (row) => {
-      const g0 = gaps[row], spots = [];
-      for (let c = 0; c < COLS; c++) {
-        if (c >= g0 && c < g0 + gapW) continue;
-        if (c === g0 - 1 || c === g0 + gapW) continue; // cage wall stays a normal red
-        spots.push(c);
-      }
-      if (spots.length) traps.push({ row, col: spots[ri(0, spots.length - 1)], lev: Math.random() < 0.7 ? 3 : 10 });
-    };
-    maybeTrap(0);
-    maybeTrap(n - 1);
-    const plan = { gaps, levCol, levRow, dy, fall, redW, gapW, traps, rows: n };
-    const v = validateCagePlan(plan);
-    if (v.ok) return Object.assign(plan, v, { gapCol: gaps[0] });
-  }
-  return null;
+function boardAdvance() {
+  if (!G.cur || G.noBoard) return;
+  const wt = wtNow(), first = !G.joined;
+  const items = G.cur.advance(wt);
+  G.joined = true;
+  for (const it of items) applyBoardItem(it, wt, first && wt - it.t > 0.3);
 }
-function spawnCage100() {
-  if (!G || G.lev100) return false;
-  if (G.rugWarn > 0 || G.rugPending || G.rugT < 3.5) return false;
-  const plan = planCage100();
-  if (!plan) return false;
-  const y0 = -90, dy = plan.dy;
-  for (let r = 0; r < plan.rows; r++) {
-    const y = y0 - r * dy, g0 = plan.gaps[r], withLev = r === plan.levRow;
-    for (let c = 0; c < COLS; c++) {
-      const cx = c * CW + CW / 2, inGap = c >= g0 && c < g0 + plan.gapW;
-      const trap = (plan.traps || []).find(t => t.row === r && t.col === c);
-      if (withLev && c === plan.levCol) addCand('g', cx, y, { lev: 100, cage: true, fall: plan.fall, w: 32, h: 64 });
-      else if (!inGap) {
-        const extra = { w: plan.redW, h: 40, cage: true, wickUp: 8, wickDn: 10, fall: plan.fall };
-        if (trap) { extra.lev = trap.lev; extra.h = 50; }
-        addCand('r', cx, y, extra);
-      }
-    }
-  }
-  G.gapCol = plan.gaps[plan.rows - 1];
-  G.lev100 = true; G.cageGaps = plan.gaps.slice();
-  const transit = (90 + (plan.rows - 1) * plan.dy + 140) / Math.max(80, planFallSpeed() * plan.fall) + 0.5;
-  G.cageUntil = G.t + transit;
-  G.spawnT = Math.max(0.8, transit * 0.4);
-  if (G.rugT < transit + 2) G.rugT = transit + 2;
-  return plan;
-}
-
-// 10x green flanked by reds, with a 2-col reachable gap. Slightly faster fall.
-function spawn10x() {
-  const gapW = 2, redW = 22, need = pathNeed();
-  const opts = [];
-  for (let g0 = 0; g0 <= COLS - gapW; g0++) if (laneClearance(g0, gapW, redW) >= need) opts.push(g0);
-  if (!opts.length) return false;
-  const g0 = opts[ri(0, opts.length - 1)];
-  const tenCol = g0 + (Math.random() < 0.5 ? 0 : 1);
-  for (let c = 0; c < COLS; c++) {
-    const cx = c * CW + CW / 2, inGap = c >= g0 && c < g0 + gapW;
-    if (c === tenCol) addCand('g', cx, -70, { lev: 10, fall: 1.16, w: 30, h: 54 });
-    else if (!inGap) addCand('r', cx, -70, { w: redW, h: 40, wickUp: 8, wickDn: 10 });
-  }
-  G.gapCol = g0;
-  return { gapCol: g0, tenCol, clearance: laneClearance(g0, gapW, redW), need };
-}
-
-function spawnRow(rug) {
-  const gapW = rug ? (G.t > 90 ? 1 : 2) : (G.t < 36 ? 3 : 2);
-  if (rug) {
-    G.gapCol = G.rugGap;
-    const g0 = G.gapCol;
-    for (let c = 0; c < COLS; c++) {
-      const inGap = c >= g0 && c < g0 + gapW, cx = c * CW + CW / 2;
-      if (!inGap) addCand('rug', cx, -50);
-      else if (c === g0) addCand('whale', cx + (gapW > 1 ? CW / 2 : 0), -60);
-    }
-    return;
-  }
-  if (G.cageUntil && G.t < G.cageUntil) return;
-  const mu = momUnit();
-  // Rising markets slightly boost green leverage; falling markets slightly boost red traps.
-  const p3 = LEV_P3 * (1 + 0.35 * mu);
-  const p10 = (G.t > 12 ? LEV_P10 : 0) * (1 + 0.35 * mu);
-  const pTrap = LEV_PTRAP * (1 - 0.35 * mu);
-  if (lev100Ready() && spawnCage100()) return;
-  if (Math.random() < p10 && spawn10x()) { G.trapCD = 2; return; }
-
-  G.gapCol = clamp(G.gapCol + ri(-2, 2), 0, COLS - gapW);
-  const g0 = G.gapCol, pr = pRed();
-  for (let c = 0; c < COLS; c++) {
-    const inGap = c >= g0 && c < g0 + gapW, cx = c * CW + CW / 2;
-    const r = Math.random(), jx = cx + rand(-9, 9);
-    if (!inGap) {
-      if (r < pr) addCand(G.bull > 0 ? 'g' : 'r', jx, -50 - rand(0, 20), G.bull > 0 ? { bullG: true } : null);
-      else if (r < pr + 0.13) addCand('g', jx, -50 - rand(0, 20));
-    } else if (r < 0.55) {
-      const q = Math.random();
-      if (q < 0.035 && !G.shield) addCand('dia', jx, -50);
-      else if (q < 0.07 && G.t > 15) addCand('whale', jx, -60);
-      else addCand('g', jx, -50 - rand(0, 20));
-    }
-  }
-  // Exactly one 3x attempt per normal row (easy: no extra reds), rate p3 after momentum.
-  if (Math.random() < p3) {
-    const greens = G.cands.filter(k => k.type === 'g' && !k.lev && k.y < 0);
-    if (greens.length) { const t = greens[ri(0, greens.length - 1)]; t.lev = 3; t.w = 28; t.h = 48; }
-  }
-  // Red leveraged traps: random column, never inside the travel gap, never on a green-lev row cluster
-  if ((G.trapCD || 0) <= 0 && Math.random() < pTrap) {
-    const spots = [];
-    for (let c = 0; c < COLS; c++) {
-      if (c >= g0 && c < g0 + gapW) continue;
-      const cx = c * CW + CW / 2;
-      const taken = G.cands.find(k => Math.abs(k.x - cx) < CW * 0.4 && k.y < 0);
-      if (taken && (taken.lev || taken.type === 'dia' || taken.type === 'whale' || taken.type === 'g')) continue;
-      spots.push({ c, cx, taken });
-    }
-    if (spots.length) {
-      const spt = spots[ri(0, spots.length - 1)];
-      const lev = pickTrapLev();
-      if (spt.taken && spt.taken.type === 'r') { spt.taken.lev = lev; spt.taken.y = Math.min(spt.taken.y, -110); spt.taken.w = lev >= 100 ? 32 : 28; spt.taken.h = lev >= 100 ? 60 : 50; }
-      else addCand('r', spt.cx, lev >= 100 ? -140 : -110, { lev, fall: lev >= 10 ? 1.05 : 1 });
-      G.trapCD = 2;
-    }
-  } else if (G.trapCD > 0) G.trapCD--;
-  tryArmLiq();
-}
-
-/* ───────────────────────── liquidation candles ─────────────────────────
-   A 'liq' candle is NOT the 100x red trap (that only zeroes leverage and costs a life).
-   Touching one ends the round at once: all lives gone, leverage 0, payout 0, the full stake is lost.
-   The diamond shield and hit invuln do not block it — cashing out before contact still keeps the winnings.
-   Fairness: a 0.7–1.0s column telegraph, a minimum post-appear travel time, and never in the only
-   escape lane of a rug wall or a 100x cage path. */
-const LIQ_MARKER = 'LIQ-CANDLES-v1';
-const LIQ_T0 = 6;                 // grace period (s) before the first liquidation can be armed
-const LIQ_CD = 2.7;               // min seconds between warnings
-const LIQ_WARN_MIN = 0.70, LIQ_WARN_MAX = 1.00;
-const LIQ_MIN_TRAVEL = 0.95;      // min seconds from appear-y to the rocket, given current fall speed
-let LIQ_P0 = 0.18;              // base per-row chance; scaled by time, greed (rm) and falling momentum (retuned 0.22→0.08 with the long/short pick: the wrong-call loss now supplies the other half of the 50/50)
-const LIQ_HOME_RM = 20 * GREEN_UNIT;          // drift starts at ≈20 greens (2.0x)            // slight horizontal drift toward the player starts here
-const LIQ_HOME_SPD = 24;          // max drift, px/s (does not fully track)
-const LIQ_HOME_MAX = 40;          // total drift cap, px (under one column)
-const LIQ_SEQ = 1.55;             // "LIQUIDATED" crash sequence before the pack reveal
-const LIQ_MAX_LIVE = 1;           // at most one live liq candle (plus one pending warning)
-
-function liqTimeF() { return 0.50 + 0.50 * clamp(((G && G.t) || 0) - LIQ_T0, 0, 28) / 28; }
-function liqGreedF() { return 0.60 + 0.80 * clamp(((G && G.rm) || 0) / (20 * GREEN_UNIT), 0, 1); }
-function liqFallF() { return 1 + 0.40 * Math.max(0, -momUnit()); }
-function liqChance() {
-  if (!G || G.t < LIQ_T0) return 0;
-  if (G.calmPh && G.calmPh !== 'none') return 0;
-  if (G.t > G.nextCalm - CALM_LIQ_LEAD) return 0;   // no liquidation telegraph may reach into a safe zone
-  if ((G.liqCD || 0) > 0) return 0;
-  if ((G.liqWarns && G.liqWarns.length) || G.cands.filter(c => c.type === 'liq' && !c.dead).length >= LIQ_MAX_LIVE) return 0;
-  return clamp(LIQ_P0 * liqTimeF() * liqGreedF() * liqFallF(), 0, 0.45);
-}
-function liqForbiddenCols() {
-  const bad = new Set();
-  const rugUp = !!(G.rugWarn > 0 || G.rugPending || G.cands.some(c => c.type === 'rug' && !c.dead));
-  if (rugUp) {
-    const gw = G.t > 90 ? 1 : 2, g0 = G.rugGap;
-    for (let c = g0; c < g0 + gw && c < COLS; c++) bad.add(c);
-  }
-  if (G.cageUntil && G.t < G.cageUntil && G.cageGaps) {
-    const gw = CAGE_GAP_W;
-    for (const g of G.cageGaps) for (let c = g; c < g + gw && c < COLS; c++) bad.add(c);
-  }
-  return bad;
-}
-function liqColFree(col) {
-  const x = col * CW + CW / 2;
-  return !G.cands.some(k => k.type === 'liq' && !k.dead && Math.abs(k.x - x) < CW * 0.45)
-    && !(G.liqWarns || []).some(w => w.col === col);
-}
-function pickLiqCol() {
-  const bad = liqForbiddenCols();
-  const opts = [];
-  for (let c = 0; c < COLS; c++) if (!bad.has(c) && liqColFree(c)) opts.push(c);
-  if (!opts.length) return -1;
-  const pcol = clamp(Math.floor(G.px / CW), 0, COLS - 1);
-  const bias = 0.22 + 0.28 * clamp(G.rm / (40 * GREEN_UNIT), 0, 1);
-  if (opts.includes(pcol) && Math.random() < bias) return pcol;
-  return opts[ri(0, opts.length - 1)];
-}
-function liqAppearY() {
-  const v = Math.max(80, speed() * 1);
-  return Math.min(-70, PY - LIQ_MIN_TRAVEL * v - 30);
-}
-function armLiqWarn(col) {
-  if (col == null || col < 0) col = pickLiqCol();
-  if (col < 0) return null;
-  const dur = LIQ_WARN_MIN + Math.random() * (LIQ_WARN_MAX - LIQ_WARN_MIN);
-  const w = { col, x: col * CW + CW / 2, t: 0, dur, born: G.t };
-  (G.liqWarns = G.liqWarns || []).push(w);
-  G.liqCD = LIQ_CD;
-  sfx.liqWarn();
-  return w;
-}
-function spawnLiqAt(col, y) {
-  const cx = col * CW + CW / 2;
-  return addCand('liq', cx, y == null ? liqAppearY() : y, {
-    w: 34, h: 70, wickUp: 16, wickDn: 18, fall: 1, x0: cx, home: 0, liq: true
-  });
-}
-function releaseLiq(w) {
-  if (liqForbiddenCols().has(w.col)) return null;          // column became the only escape lane while the warning was up
-  return spawnLiqAt(w.col, liqAppearY());
-}
+function liqAppearY() { return Math.min(-70, PY - 0.95 * Bd.vAt(Bd.secOf(wtNow())) - 30); }
 function tickLiqWarns(dt) {
-  if (G.liqCD > 0) G.liqCD = Math.max(0, G.liqCD - dt);
   const keep = [];
-  for (const w of (G.liqWarns || [])) {
-    w.t += dt;
-    if (w.t >= w.dur) releaseLiq(w);
-    else keep.push(w);
-  }
+  for (const w of (G.liqWarns || [])) { w.t += dt; if (w.t < w.dur) keep.push(w); }
   G.liqWarns = keep;
-}
-function tryArmLiq() {
-  if (Math.random() < liqChance()) armLiqWarn();
-}
-function steerLiq(c, dt) {
-  if (!(G.rm >= LIQ_HOME_RM) || !c || c.dead) return;
-  const max = LIQ_HOME_SPD * clamp(0.4 + (G.rm - LIQ_HOME_RM) / (60 * GREEN_UNIT), 0.4, 1);
-  const vx = clamp((G.px - c.x) * 1.15, -max, max);
-  const next = c.x + vx * dt, origin = c.x0 != null ? c.x0 : c.x;
-  if (Math.abs(next - origin) <= LIQ_HOME_MAX) { c.home = (c.home || 0) + (next - c.x); c.x = next; }
 }
 
 function beginLiq(c) {
@@ -1104,7 +851,13 @@ function simRound(ai, opts) {
     feedApplyPrice(px, Date.now(), FEED.coin);
   }
   enterPick(); BET.pick = opts.pick === 'short' ? 'short' : opts.pick === 'long' ? 'long' : (Math.random() < 0.5 ? 'long' : 'short');
-  enterBet(); setStake(opts.stake || 100); startRound();
+  enterBet(); setStake(opts.stake || 100);
+  const prevBias = Bd.hooks.bias; Bd.hooks.bias = opts.bias || (() => 0);   // fast sims have no per-second feed: neutral shared bias unless the caller supplies one
+  startRound();
+  { // join the live board at a chosen (or random) moment, as a player arriving at a random time would
+    const w0 = opts.w0 != null ? opts.w0 : 1.78e9 + Math.random() * 5e6;
+    G.w0 = w0; G.noSync = true; G.cands = []; G.liqWarns = []; G.rugWarn = 0; G.rugPending = false; G.cur = makeCursor(opts.coin || FEED.coin); G.joined = false; boardAdvance();
+  }
   if (opts.fastLiq !== false) G.liqFast = true;
   if (opts.seedFeed) { /* caller may have mocked the feed already */ }
   let tAcc = 0;
@@ -1136,6 +889,7 @@ function simRound(ai, opts) {
     if (tAcc > maxT) break;
   }
   if (state === 'liqseq') endRound('liq');
+  Bd.hooks.bias = prevBias;
   return {
     reason: G.reason, final: G.final, payout: G.payout, net: G.net, stake: G.stake, pick: G.pick, pickRes: G.pickRes, pct: G.pct, cpct: G.cpct, levPct: G.levPct, calms: G.calmN,
     t: +G.t.toFixed(2), lives: G.lives, peak: +G.peakM.toFixed(2), liq: G.reason === 'liq',
@@ -1252,23 +1006,20 @@ function collect(c) {
   if (G.streak >= G.bullNext && G.bull <= 0) { G.bull = 8; G.bullNext += 25; G.bullCount++; banner('BULL RUN!  gains 2x', 1.4); sfx.bull(); flash(GREEN, 0.3); shake(8); addMult(M_BULLSTART + G.rm * M_BULL_PCT, G.px, PY - 80, GREEN, 'BULL RUN');
     for (const k of G.cands) if (k.type === 'r') { k.type = 'g'; k.bullG = true; k.lev = 0; burst(k.x, k.y, GREEN, 6, 120); } }
 }
-// SAFE ZONE: every CALM_EVERY seconds of play spawning stops, the field empties, and a CALM_DUR band with no candles of any kind
-// (no reds, liquidations or leverage) lets the player cash out or check price / points / leverage. Warnings are cleared first.
+// SAFE ZONE = the first CALM_DUR (5.5 s) of every UTC minute, for everyone on the board: nothing spawns in the last
+// ~8 s before it (the field drains), then a band with no candles of any kind lets the player cash out or check price / FUEL / leverage.
 const calmHold = () => !!G && (G.calmPh === 'pre' || G.calmPh === 'on');
 function fieldClear() { return !G.cands.some(c => !c.dead && c.y < H + 70) && !(G.rugWarn > 0) && !G.rugPending && !(G.liqWarns && G.liqWarns.length); }
 function updateCalm(dt) {
-  if (G.calmPh === 'none') {
-    if (G.t >= G.nextCalm && G.t < TIME_LIMIT - 10) { G.calmPh = 'pre'; G.calmT = 0; banner('SAFE ZONE INCOMING', 1.4); }
-  } else if (G.calmPh === 'pre') {
-    G.calmT += dt; G.liqWarns = []; G.liqCD = Math.max(G.liqCD || 0, 5);
-    if (G.rugWarn <= 0 && fieldClear()) { G.calmPh = 'on'; G.calmT = CALM_DUR; G.calmN++; G.calmStartT = G.t; G.cands = []; sfx.gem(); }
-  } else if (G.calmPh === 'on') {
-    G.calmT -= dt; G.liqWarns = [];
-    if (G.calmT <= 0) {
-      G.calmPh = 'none'; G.calmT = 0; G.nextCalm += CALM_EVERY;
-      G.spawnT = 0.25; G.rugT = Math.max(G.rugT, 10); G.liqCD = Math.max(G.liqCD || 0, 3);
-      banner('GO!', 0.9); sfx.start();
-    }
+  const ph = Bd.phase(wtNow());
+  G.nextCalm = G.t + ph.toZone;
+  if (ph.calm) {
+    if (G.calmPh !== 'on') { G.calmPh = 'on'; G.calmN++; G.calmStartT = G.t; G.cands = []; G.liqWarns = []; G.rugWarn = 0; G.rugPending = false; sfx.gem(); }
+    G.calmT = ph.calmLeft;
+  } else {
+    if (G.calmPh === 'on') { G.calmPh = 'none'; G.calmT = 0; banner('GO!', 0.9); sfx.start(); }
+    if (ph.pre) { if (G.calmPh !== 'pre') { G.calmPh = 'pre'; banner('SAFE ZONE INCOMING', 1.4); } G.calmT = 0; }
+    else if (G.calmPh === 'pre') G.calmPh = 'none';
   }
 }
 function update(dt) {
@@ -1292,29 +1043,23 @@ function update(dt) {
   G.invuln = Math.max(0, G.invuln - dt);
   if (G.bull > 0) { G.bull -= dt; if (G.bull <= 0) { G.bull = 0; for (const k of G.cands) if (k.bullG) k.bullG = false;
     if (G.lives < 3) { G.lives++; G.capUp = 1.0; floatText('+1 LIFE', G.px, PY - 40, '#ff7aa2', 16); floatText('MAX ' + lifeCap() + 'x', G.px, PY - 62, GOLD, 14); sfx.gem(); } banner('BULL RUN OVER', 1); } }
-  // spawning
-  if (G.rugWarn > 0) {
-    G.rugWarn -= dt;
-    if (G.rugWarn <= 0) { spawnRow(true); G.rugPending = true; G.spawnT = rowInterval() * 2.2; shake(5); }
-  } else {
-    G.spawnT -= dt; G.rugT -= dt;
-    if (calmHold()) { /* SAFE ZONE: nothing new spawns */ }
-    else if (G.rugT <= 0 && G.t > 12 && !(G.cageUntil && G.t < G.cageUntil)) { G.rugT = rand(16, 22); G.rugGap = clamp(G.gapCol + ri(-2, 2), 0, COLS - (G.t > 90 ? 1 : 2)); G.rugWarn = 1.15; sfx.warn(); banner('RUG PULL INCOMING!', 1.4); flash(RED, 0.2); }
-    else if (G.spawnT <= 0) { spawnRow(false); G.spawnT += rowInterval(); }
-  }
+  // the shared board: everything due by the current world time (identical for every player on this coin)
+  if (G.rugWarn > 0) G.rugWarn = Math.max(0, G.rugWarn - dt);
   tickLiqWarns(dt);
-  // candles
+  boardAdvance();
+  // candles: y is a pure function of world time, so every player sees them at the same place
+  const wt = wtNow();
   for (const c of G.cands) {
-    c.y += sp * dt * (c.fall || 1);
-    if (c.type === 'liq') steerLiq(c, dt);
+    if (c.ts != null) c.y = Bd.yAt(c, wt); else c.y += sp * dt * (c.fall || 1);
+    if (c.grace && G.t > 1.0) c.grace = false;   // joined the board: candles already close to the rocket are harmless for the first second
     const green = isGreen(c);
     const dx = Math.abs(c.x - G.px), dy = Math.abs(c.y - PY);
     // Hitbox = body + a small margin. Upper/lower wicks are visual only and never punish or reward.
     const hw = c.w / 2 + PR * 0.78;
     const hh = c.type === 'dia' ? c.h / 2 + PR : c.h / 2 + PR * 0.6;
-    if (!c.dead && dx < hw && dy < hh) {
+    if (!c.dead && !c.grace && dx < hw && dy < hh) {
       if (green) collect(c); else if (c.type !== 'whale') hit(c);
-    } else if (!c.dead && !green && !c.near && dx < hw + 11 && dx >= hw && dy < c.h / 2 + PR) {
+    } else if (!c.dead && !c.grace && !green && !c.near && dx < hw + 11 && dx >= hw && dy < c.h / 2 + PR) {
       c.near = true; G.dodged++; addMult(M_CLOSE, c.x, PY - 30, '#ffb3c1', 'CLOSE'); sfx.near();
     }
     if (!c.dead && c.y > PY + 60 && !c.passed) {
@@ -1640,13 +1385,18 @@ function betPointer(x, y, down) {
   }
   if (BET.drag && bank.bal > 0) { const f = clamp((x - BL.slider.x) / BL.slider.w, 0, 1); setStake(1 + f * (bank.bal - 1)); }
 }
+// 'LIVE BOARD' note for the menus: the board is a pure function of coin + UTC time, so every player on this coin sees the same candles
+function liveBoardNote(y) {
+  const d = new Date(Math.floor(worldNow() * 1000));
+  text('LIVE BOARD · ' + FEED.coin + ' · ' + String(d.getUTCMinutes()).padStart(2, '0') + ':' + String(d.getUTCSeconds()).padStart(2, '0') + ' UTC · same candles for every player', W / 2, y, 9, '#7fe8b5', 'center', 700, false);
+}
 function drawBet() {
   ctx.fillStyle = 'rgba(4,6,14,0.58)'; ctx.fillRect(0, 0, W, H);
   text('PLACE YOUR WAGER', W / 2, 54, 27, '#fff');
-  text('Points only · no real money · nothing to buy', W / 2, 74, 11, '#8fa3d9', 'center', 700, false);
+  text('REKT FUEL is a free in-game score · no cash value', W / 2, 74, 11, '#8fa3d9', 'center', 700, false);
   const busted = bank.bal <= 0;
   text('BANKROLL', W / 2, 108, 11, '#8fa3d9', 'center', 800, false);
-  text(fmtPts(bank.bal) + ' pts', W / 2, 140, 32, busted ? RED : GOLD);
+  text(fmtPts(bank.bal) + ' FUEL', W / 2, 140, 32, busted ? RED : GOLD);
   text('resets in ' + fmtClock(msToReset()) + '  (00:00 UTC)', W / 2, 156, 10, '#7f93c9', 'center', 700, false);
   if (bank.forfeit) text('bankroll check failed — practice only until reset', W / 2, 169, 10, RED, 'center', 700, false);
   { const lg = BET.pick !== 'short', pc = lg ? GREEN : RED;
@@ -1674,9 +1424,9 @@ function drawBet() {
     }
     const pb = { x: 20, y: 380, w: 320, h: 66 };
     ctx.fillStyle = 'rgba(15,22,40,0.7)'; rr(pb.x, pb.y, pb.w, pb.h, 12); ctx.fill();
-    text('Each green adds +0.1x (10 greens = 1x). Boosts add a full +3 / +10 / +100.', W / 2, 396, 10.5, '#9fb3e8', 'center', 600, false);
-    text('Max 100x with 3 lives · 50x with 2 · 10x with 1  (pinned, play continues)', W / 2, 412, 11, GOLD, 'center', 700, false);
-    text('Points = wager × leverage × % move (right +, wrong −)', W / 2, 428, 11, '#cfd8ff', 'center', 700, false);
+    text('Each green adds +0.1x (10 greens = 1x). Boosts add a full +3 / +10 / +100.', W / 2, 396, 9.5, '#9fb3e8', 'center', 600, false);
+    text('Max 100x with 3 lives · 50x with 2 · 10x with 1  (pinned, play continues)', W / 2, 412, 10, GOLD, 'center', 700, false);
+    text('REKT FUEL won = wager × leverage × % move (right +, wrong −)', W / 2, 428, 11, '#cfd8ff', 'center', 700, false);
     text('Loss capped at −100% of wager · flat = 0 · liquidation = −100%', W / 2, 442, 10.5, '#ff9aa9', 'center', 700, false);
   }
   const pulse = 1 + Math.sin(time * 4) * 0.03;
@@ -1688,6 +1438,7 @@ function drawBet() {
   text(FEED.coin + '  ' + fmtPrice(FEED.price) + (mom ? '  ' + fmtPct(FEED.smoothed) : '') + '   ·  change market', W / 2, 92, 11, mcol, 'center', 700, false);
   text('green +0.1x · red loses max(0.5, 35%) · boosts +3 / +10 / +100 · dodge the traps', W / 2, 580, 9, '#6f82b8', 'center', 600, false);
   text('Stake leaves your bankroll when the round starts.', W / 2, 594, 10, '#6f82b8', 'center', 600, false);
+  liveBoardNote(556);
   drawTicker(620);
 }
 
@@ -1695,7 +1446,7 @@ const CASH_R = { x: 14, y: 586, w: 332, h: 48 };
 const fmtP = (p) => p == null ? '—' : (p >= 1000 ? p.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : p >= 1 ? p.toFixed(2) : p.toFixed(4));
 const fmtMovePct = (x) => (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x).toFixed(Math.abs(x) >= 0.1 ? 2 : 3) + '%';
 function liveAge() { return FEED.lastTick ? Math.max(0, (Date.now() - FEED.lastTick) / 1000) : null; }
-function projected() {      // what a cash-out right now would settle to: leverage × %move = leveraged %, × wager = points
+function projected() {      // what a cash-out right now would settle to: leverage × %move = leveraged %, × wager = REKT FUEL
   const pl = pickLive(), j = { state: pl.st, pct: pl.pct, cpct: pl.cpct }, lev = clamp(G.rm, 0, M_CAP);
   return Object.assign({ pl, lev }, settlePayout(G.stake, lev, j, false));
 }
@@ -1705,7 +1456,7 @@ function drawCash() {
   ctx.fillStyle = hot ? 'rgba(255,59,92,0.22)' : 'rgba(255,210,74,0.28)'; rr(r.x, r.y, r.w, r.h, 14); ctx.fill();
   ctx.strokeStyle = hot ? RED : GOLD; ctx.lineWidth = 3; rr(r.x, r.y, r.w, r.h, 14); ctx.stroke();
   text('CASH OUT', W / 2, r.y + 23, 22, hot ? '#ffd0d8' : GOLD, 'center', 900, false);
-  const sub = G.practice ? 'practice · tap to end the round' : (st === 'right' || st === 'wrong') ? fmtPctS(pr.levPct) + ' × ' + fmtPts(G.stake) + ' pts = ' + fmtPnl(pr.pnl) + ' pts  → returns ' + fmtPts(pr.pay) : 'no move yet · returns ' + fmtPts(pr.pay) + ' pts';
+  const sub = G.practice ? 'practice · tap to end the round' : (st === 'right' || st === 'wrong') ? fmtPctS(pr.levPct) + ' × ' + fmtPts(G.stake) + ' = ' + fmtPnl(pr.pnl) + ' FUEL  → returns ' + fmtPts(pr.pay) : 'no move yet · returns ' + fmtPts(pr.pay) + ' FUEL';
   text(sub, W / 2, r.y + 40, 11, hot ? '#ff9aa9' : (pr.pnl > 0 ? '#9ff5c9' : '#ffe9a8'), 'center', 700, false);
 }
 function drawCalm() {
@@ -1717,17 +1468,15 @@ function drawCalm() {
   ctx.beginPath(); ctx.moveTo(0, y0); ctx.lineTo(W, y0); ctx.moveTo(0, y1); ctx.lineTo(W, y1); ctx.stroke(); ctx.setLineDash([]);
   text('SAFE ZONE', W / 2, y0 + 56, 40, GREEN);
   text(G.calmT.toFixed(1) + 's', W / 2, y0 + 106, 34, '#fff');
-  text('no candles · cash out or check your price, points and leverage', W / 2, y0 + 138, 11, '#bfeedd', 'center', 700, false);
+  text('no candles · cash out or check your price, fuel and leverage', W / 2, y0 + 138, 11, '#bfeedd', 'center', 700, false);
   ctx.fillStyle = 'rgba(255,255,255,0.14)'; rr(60, y0 + 154, W - 120, 8, 4); ctx.fill();
   ctx.fillStyle = GREEN; rr(60, y0 + 154, (W - 120) * k, 8, 4); ctx.fill();
   const pr = projected();
-  text(G.practice ? 'LEVERAGE ' + fmtLev(pr.lev) : 'CASH OUT NOW = ' + fmtPnl(pr.pnl) + ' pts  ·  ' + fmtLev(pr.lev) + ' LEV', W / 2, y0 + 190, 13, GOLD, 'center', 800, false);
+  text(G.practice ? 'LEVERAGE ' + fmtLev(pr.lev) : 'CASH OUT NOW = ' + fmtPnl(pr.pnl) + ' FUEL  ·  ' + fmtLev(pr.lev) + ' LEV', W / 2, y0 + 190, 13, GOLD, 'center', 800, false);
   ctx.globalAlpha = 1;
 }
 function drawHUD() {
   ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fillRect(0, 0, W, 3); ctx.fillStyle = G.t > TIME_LIMIT - 30 ? GOLD : GREEN; ctx.fillRect(0, 0, W * clamp(G.t / TIME_LIMIT, 0, 1), 3);
-  if (state === 'play' && G.t > TIME_LIMIT - 30) text('MARKET CLOSES IN ' + Math.ceil(TIME_LIMIT - G.t) + 's', W / 2, 13, 10, GOLD, 'center', 800, false);
-  else if ((state === 'play' || state === 'pause') && G.calmPh === 'none') { const nz = G.nextCalm - G.t; if (nz > 0 && nz <= 15 && G.nextCalm < TIME_LIMIT - 10) text('SAFE ZONE IN ' + Math.ceil(nz) + 's', W / 2, 13, 10, GREEN, 'center', 800, false); }
   const cap = lifeCap(), crashing = (G.crashT || 0) > 0, crashDur = G.crashDur || 0.6;
   const shown = crashing ? lerp(G.rm, G.crashFrom, clamp(G.crashT / crashDur, 0, 1)) : G.rm;
   const lcol = crashing ? RED : (atCap() ? GOLD : (shown > 0.05 ? GREEN : '#8fa3d9'));
@@ -1737,6 +1486,9 @@ function drawHUD() {
     ctx.fillStyle = bg; ctx.fillRect(0, 3, W, 140);
     drawPriceChart();
   }
+  if (G.w0 != null && inRoundState()) { const ph = Bd.phase(wtNow()), d = new Date(Math.floor(wtNow() * 1000)); text('LIVE BOARD · ' + (G.boardCoin || FEED.coin) + ' · ' + String(d.getUTCMinutes()).padStart(2, '0') + ':' + String(d.getUTCSeconds()).padStart(2, '0'), 10, 11, 9, '#7fe8b5', 'left', 800, false); }
+  if (state === 'play' && G.t > TIME_LIMIT - 30) text('MARKET CLOSES IN ' + Math.ceil(TIME_LIMIT - G.t) + 's', W - 10, 13, 10, GOLD, 'right', 800, false);
+  else if ((state === 'play' || state === 'pause') && (G.calmPh === 'none' || G.calmPh === 'pre')) { const nz = G.nextCalm - G.t; if (nz > 0 && nz <= 15) text('SAFE ZONE IN ' + Math.ceil(nz) + 's', W - 10, 13, 10, GREEN, 'right', 800, false); }
   // row 1: lives · overall LEVERAGE · projected P&L
   for (let i = 0; i < 3; i++) heart(18 + i * 22, 22, 1.0, i < G.lives);
   const capFlash = G.capFlash || 0, capUp = G.capUp || 0;
@@ -1745,13 +1497,13 @@ function drawHUD() {
   if (G.shield) { ctx.fillStyle = C_DIA; ctx.beginPath(); ctx.moveTo(86, 12); ctx.lineTo(93, 16); ctx.lineTo(86, 26); ctx.lineTo(79, 16); ctx.closePath(); ctx.fill(); }
   text(fmtLev(shown) + ' LEV', W / 2, 36, crashing ? 24 + G.crashT * 10 : 24, lcol, 'center', 900, false);
   const gf = gainF(), smHud = speedMult();
-  text('GAIN ×' + gf.toFixed(2).replace(/0$/, '') + ' · STREAK ' + G.streak + (smHud > 1.02 ? ' · SPD ' + smHud.toFixed(1) + 'x' : ''), W / 2, 49, 9, gf > 1 ? '#9fe8c9' : '#7f93c9', 'center', 700, false);
+  text('GAIN ×' + gf.toFixed(2).replace(/0$/, '') + ' · STREAK ' + G.streak, W / 2, 49, 9, gf > 1 ? '#9fe8c9' : '#7f93c9', 'center', 700, false);
   if (live) {
     const pr = projected(), up = pr.pnl > 0.004, dn = pr.pnl < -0.004, pc = up ? GREEN : dn ? RED : '#cfd8ff';
     if (G.practice) text('PRACTICE', W - 12, 28, 12, '#8fa3d9', 'right', 800, false);
     else {
-      text('P&L ' + fmtPnl(pr.pnl) + ' pts', W - 12, 28, 14, pc, 'right', 900, false);
-      text((pr.pl.st === 'right' || pr.pl.st === 'wrong') ? fmtLev(pr.lev) + ' × ' + fmtMovePct(pr.pl.cpct) + ' = ' + fmtPctS(pr.levPct) : 'wager ' + fmtPts(G.stake) + ' pts', W - 12, 41, 8.5, pc, 'right', 700, false);
+      text('P&L ' + fmtPnl(pr.pnl) + ' FUEL', W - 12, 28, 14, pc, 'right', 900, false);
+      text((pr.pl.st === 'right' || pr.pl.st === 'wrong') ? fmtLev(pr.lev) + ' × ' + fmtMovePct(pr.pl.cpct) + ' = ' + fmtPctS(pr.levPct) : 'wager ' + fmtPts(G.stake) + ' FUEL', W - 12, 41, 8.5, pc, 'right', 700, false);
     }
     // row 2: call status chip + big live price (green above open, red below)
     const pl = pr.pl, win = pl.st === 'right', lose = pl.st === 'wrong', long = G.pick !== 'short';
@@ -1809,11 +1561,11 @@ function pickPointer(x, y) {
 function drawPick() {
   ctx.fillStyle = 'rgba(4,6,14,0.62)'; ctx.fillRect(0, 0, W, H);
   text('CALL THE ROUND', W / 2, 42, 24, '#fff');
-  text('Points only · no real money · the open price locks when you start', W / 2, 60, 10, '#8fa3d9', 'center', 700, false);
+  text('REKT FUEL is a free in-game score · no cash value', W / 2, 60, 10, '#8fa3d9', 'center', 700, false);
   const age = liveAge(), live = FEED.live && !FEED.offline && FEED.price > 0;
   text(FEED.coin + '  ' + (FEED.price > 0 ? '$' + fmtP(FEED.price) : '—'), W / 2, 100, 28, '#fff', 'center', 800, false);
   if (live) { ctx.fillStyle = GREEN; ctx.beginPath(); ctx.arc(W / 2 - 54, 118, 3, 0, 6.283); ctx.fill(); text('LIVE · updated ' + (age != null ? age.toFixed(1) : '0.0') + 's ago', W / 2 - 46, 122, 11, GREEN, 'left', 700, false); }
-  else text('offline — no open price, rounds settle at 0 points', W / 2, 122, 11, '#8fa3d9', 'center', 700, false);
+  else text('offline — no open price, rounds settle at 0 FUEL', W / 2, 122, 11, '#8fa3d9', 'center', 700, false);
   // the rocket always wants greens, no matter which way you call the price
   ctx.fillStyle = 'rgba(25,240,160,0.12)'; rr(16, 132, W - 32, 64, 12); ctx.fill();
   ctx.strokeStyle = GREEN; ctx.lineWidth = 1.6; rr(16, 132, W - 32, 64, 12); ctx.stroke();
@@ -1832,11 +1584,12 @@ function drawPick() {
   text('HOW IT PAYS', W / 2, pb.y + 20, 11, GOLD, 'center', 800, false);
   text('Open price locks at the start, close price at cash-out.', W / 2, pb.y + 38, 10.5, '#cfd8ff', 'center', 600, false);
   text('1)  LEVERAGE × % MOVE  =  LEVERAGED %', W / 2, pb.y + 58, 11.5, GREEN, 'center', 800, false);
-  text('2)  LEVERAGED %  ×  WAGER  =  POINTS', W / 2, pb.y + 76, 11.5, GREEN, 'center', 800, false);
-  text('e.g. 37x × +0.42% = +15.54%  →  +15.54 pts on 100', W / 2, pb.y + 93, 10.5, '#9fe8c9', 'center', 700, false);
+  text('2)  LEVERAGED %  ×  WAGER  =  REKT FUEL', W / 2, pb.y + 76, 11.5, GREEN, 'center', 800, false);
+  text('e.g. 37x × +0.42% = +15.54%  →  +15.54 FUEL on 100', W / 2, pb.y + 93, 10.5, '#9fe8c9', 'center', 700, false);
   text('WRONG call = negative %, capped at −100% of the wager.', W / 2, pb.y + 111, 10.5, RED, 'center', 800, false);
   text('Flat = 0 · liquidation = full loss', W / 2, pb.y + 125, 10, '#ff9aa9', 'center', 700, false);
-  text('BANKROLL  ' + fmtPts(bank.bal) + ' pts', W / 2, 548, 13, bank.bal > 0 ? GOLD : RED, 'center', 700, false);
+  text('BANKROLL  ' + fmtPts(bank.bal) + ' REKT FUEL', W / 2, 548, 13, bank.bal > 0 ? GOLD : RED, 'center', 700, false);
+  liveBoardNote(566);
   pill(PL.back, 'rgba(15,22,40,0.85)', 'rgba(255,255,255,0.22)', 1);
   text('‹ CHANGE MARKET', PL.back.x + PL.back.w / 2, PL.back.y + 17, 11, '#cfd8ff', 'center', 800, false);
   text('← / L = long   ·   → / S = short', W / 2, 632, 10, '#6f82b8', 'center', 600, false);
@@ -1859,7 +1612,7 @@ function coinPointer(x, y) {
 function drawCoinSelect() {
   ctx.fillStyle = 'rgba(4,6,14,0.58)'; ctx.fillRect(0, 0, W, H);
   text('CHOOSE YOUR MARKET', W / 2, 54, 24, '#fff');
-  text('Points only · no real money · candles follow this live price', W / 2, 74, 11, '#8fa3d9', 'center', 700, false);
+  text('REKT FUEL is a free in-game score · candles follow this live price', W / 2, 74, 11, '#8fa3d9', 'center', 700, false);
   text('Last pick is selected. One tap continues.', W / 2, 94, 11, '#7f93c9', 'center', 600, false);
   for (const r of CL.rows) {
     const on = r.id === FEED.coin, Q = qof(r.id);
@@ -1881,7 +1634,8 @@ function drawCoinSelect() {
   pill(CL.go, 'rgba(25,240,160,0.18)', GREEN, 2.5);
   text('CONTINUE WITH ' + FEED.coin, W / 2, CL.go.y + 34, 18, GREEN, 'center', 800, false);
   ctx.restore();
-  text(bank.bal > 0 ? 'BANKROLL  ' + fmtPts(bank.bal) + ' pts' : 'BUSTED · practice rounds still pick a market', W / 2, 548, 13, bank.bal > 0 ? GOLD : RED, 'center', 700, false);
+  text(bank.bal > 0 ? 'BANKROLL  ' + fmtPts(bank.bal) + ' REKT FUEL' : 'BUSTED · practice rounds still pick a market', W / 2, 548, 13, bank.bal > 0 ? GOLD : RED, 'center', 700, false);
+  liveBoardNote(566);
   text('resets in ' + fmtClock(msToReset()) + '  (00:00 UTC)', W / 2, 566, 10, '#7f93c9', 'center', 700, false);
   drawTicker(620);
 }
@@ -1922,10 +1676,11 @@ function drawTitle() {
   text('BTC, ETH or SOL  ·  then place your wager', W / 2, 448, 12, '#7f93c9', 'center', 600, false);
   if (RC) { pill(TL.coll, 'rgba(255,210,74,0.1)', 'rgba(255,210,74,0.7)', 1.8); text('COLLECTION' + (COLL.n ? ' (' + COLL.n + ')' : ''), TL.coll.x + TL.coll.w / 2, TL.coll.y + 21, 13, GOLD, 'center', 800, false); }
   text('drag / ← → to move   ·   M = mute   ·   P = pause', W / 2, 520, 12, '#7f93c9', 'center', 600, false);
-  text(bank.bal > 0 ? 'BANKROLL  ' + fmtPts(bank.bal) + ' pts' : 'BUSTED FOR TODAY', W / 2, 554, 18, bank.bal > 0 ? GOLD : RED);
+  text(bank.bal > 0 ? 'BANKROLL  ' + fmtPts(bank.bal) + ' REKT FUEL' : 'BUSTED FOR TODAY', W / 2, 554, 18, bank.bal > 0 ? GOLD : RED);
   text('daily bankroll resets in ' + fmtClock(msToReset()) + ' (00:00 UTC)', W / 2, 572, 10, '#7f93c9', 'center', 600, false);
   text(PF.enabled ? (PF.ogp ? 'play.fun leaderboard ON' : 'connecting to play.fun…') : 'STANDALONE · LEADERBOARD OFF', W / 2, 592, 11, '#5f729f', 'center', 700, false);
-  text("Points only. No real money. Not financial advice.", W / 2, 624, 10, '#4b5c88', 'center', 600, false);
+  text("REKT FUEL is a free in-game score. It has no cash value", W / 2, 612, 10, '#4b5c88', 'center', 600, false);
+  text("and can't be bought or sold. Not financial advice.", W / 2, 625, 10, '#4b5c88', 'center', 600, false);
 }
 function drawOverLegacy() {
   const k = clamp(overT / 0.35, 0, 1); ctx.fillStyle = 'rgba(4,6,14,' + (0.8 * k) + ')'; ctx.fillRect(0, 0, W, H);
@@ -1943,8 +1698,8 @@ function drawOverLegacy() {
     text('00:00 UTC passed mid-round — round not counted', W / 2, 232, 13, RED, 'center', 700, false);
   } else {
     text('WAGER ' + fmtPts(G.stake) + '   →   RETURN ' + fmtPts(G.payout), W / 2, 224, 14, '#cfd8ff', 'center', 700, false);
-    text(fmtPnl(G.net) + ' pts', W / 2, 262, 30, G.net > 0 ? GREEN : G.net < 0 ? RED : '#fff');
-    text('BANKROLL  ' + fmtPts(G.balAfter) + ' pts' + (G.capped ? '  · TABLE LIMIT' : ''), W / 2, 290, 15, GOLD, 'center', 800, false);
+    text(fmtPnl(G.net) + ' FUEL', W / 2, 262, 30, G.net > 0 ? GREEN : G.net < 0 ? RED : '#fff');
+    text('BANKROLL  ' + fmtPts(G.balAfter) + ' REKT FUEL' + (G.capped ? '  · TABLE LIMIT' : ''), W / 2, 290, 15, GOLD, 'center', 800, false);
   }
   const rows = [['Survived', Math.floor(G.t) + 's'], ['Green candles', G.caught], ['Best streak', G.bestStreak], ['Rugs dodged', G.rugs], ['Highest leverage', fmtLev(G.peakM)]];
   rows.forEach((r, i) => { text(r[0], 80, 332 + i * 24, 13, '#8fa3d9', 'left', 600, false); text(String(r[1]), W - 80, 332 + i * 24, 14, '#fff', 'right', 800, false); });
@@ -2379,7 +2134,7 @@ function frame(now) {
   try { feedUpdate(dt); } catch (e) {}
   if (time - lastDayCheck > 0.5) { lastDayCheck = time; try { checkDay(); } catch (e) {} }
   if (PF.statusT > 0) PF.statusT -= dt;
-  if (state === 'play') update(dt);
+  if (state === 'play') { boardResync(); update(dt); }
   else if (state === 'liqseq') updateLiqSeq(dt);
   else if (state === 'title' || state === 'bet' || state === 'coin' || state === 'pick') { demoUpdate(dt); }
   else if (state === 'collection' || state === 'cardview') { if (COLL.from === 'title') demoUpdate(dt); else G.cands.forEach(c => c.y += speed() * dt * 0.15); if (TOAST.t > 0) TOAST.t -= dt; }
@@ -2398,6 +2153,12 @@ function frame(now) {
   if (state === 'play' || state === 'pause' || state === 'liqseq') drawHUD();
   if (state === 'liqseq') drawLiqSeq();
   if (state === 'title') drawTitle(); else if (state === 'coin') drawCoinSelect(); else if (state === 'pick') drawPick(); else if (state === 'bet') drawBet(); else if (state === 'over') drawOver(); else if (state === 'collection') drawCollection(); else if (state === 'cardview') drawCardView(); else if (state === 'pause') drawPause();
+}
+// keep the round glued to the shared UTC clock: a hitch or a pause (SDK modal, hidden tab) must not leave this player on an older board
+function boardResync() {
+  if (!G || G.w0 == null || G.noSync) return;
+  const drift = worldNow() - (G.w0 + G.t);
+  if (Math.abs(drift) > 0.25) G.w0 += drift;
 }
 // title screen: falling candles only
 let demoT = 0;
@@ -2485,13 +2246,17 @@ addEventListener('blur', () => { if (state === 'play') togglePause(); });
 window.__pd = {
   get state() { return state; }, get G() { return G; }, PF, startRun, W, H, PY, PR,
   skip(t) { G.t += t; }, setBest(v) { best = v; },
-  tune(o) { if (o.LIQ_P0 != null) LIQ_P0 = o.LIQ_P0; if (o.RED_EASE != null) RED_EASE = o.RED_EASE; }, FEED, update, pRed, baseRed, setCoin, coinChipBoxes, feedApplyPrice, feedMock, feedGoOffline, LIVE_MARKER, PRO_MARKER, LIFE_MARKER, LEV_MARKER, REKT_MARKER, SPEED_MARKER, LIQ_MARKER, qof,
-  get bank() { return bank; }, BET, BL, CL, CASH_R, enterCoin, confirmCoin, enterPick, setPick, flipPick, enterBet, PL, PICK_MARKER, CAP_HOLD_MARKER, LEV_UNIT, GREEN_UNIT, atCap, CALM_EVERY, CALM_DUR, judgePick, settlePayout, pickLive, projected, feedRates, feedTopUp, feedRest, restPrice, fieldClear, calmHold, startRound, endRound, cashOut, cashPress, checkDay, switchIdentity, setStake, addMult, hit, lifeCap, redLoss, growth, levGain, trapLoss, spawnRow, spawnCage100, spawn10x, planCage100, validateCagePlan, laneClearance, gapClearance, pathNeed, pickTrapLev, momUnit, isGreen, hash53, bankSave, bankLoad, addCand, COLS, CW,
-  speed, speedTarget, tickSpeedF, speedMult, moveBoost, latSpeed, baseFall, planFallSpeed, cageRowDy, lev100Ready, rowInterval,
-  liqChance, liqForbiddenCols, pickLiqCol, armLiqWarn, spawnLiqAt, releaseLiq, beginLiq, updateLiqSeq, skipLiqSeq, simRound, liqAppearY, liqTimeF, liqGreedF, liqFallF, steerLiq, tryArmLiq, tickLiqWarns, drawLiqWarns,
+  tune(o) { if (o.T) Object.assign(Bd.T, o.T); if (o.RED_EASE != null) Bd.T.RED_EASE = o.RED_EASE; }, FEED, update, pRed, baseRed, setCoin, coinChipBoxes, feedApplyPrice, feedMock, feedGoOffline, LIVE_MARKER, PRO_MARKER, LIFE_MARKER, LEV_MARKER, REKT_MARKER, SPEED_MARKER, LIQ_MARKER, qof,
+  get bank() { return bank; }, BET, BL, CL, CASH_R, enterCoin, confirmCoin, enterPick, setPick, flipPick, enterBet, PL, PICK_MARKER, CAP_HOLD_MARKER, LEV_UNIT, GREEN_UNIT, atCap, CALM_EVERY, CALM_DUR, judgePick, settlePayout, pickLive, projected, feedRates, feedTopUp, feedRest, restPrice, fieldClear, calmHold, startRound, endRound, cashOut, cashPress, checkDay, switchIdentity, setStake, addMult, hit, lifeCap, redLoss, growth, levGain, trapLoss, laneClearance, pathNeed, pickTrapLev, momUnit, isGreen, hash53, bankSave, bankLoad, addCand, COLS, CW,
+  speed, speedTarget, tickSpeedF, speedMult, moveBoost, latSpeed, baseFall, Bd, BOARD_MARKER, REKT_FUEL_MARKER, worldNow, wtNow, boardAdvance, makeCursor, applyBoardItem, injectCand, momUnit, GRACE_Y,
+  setBoardLog(on) { boardLogOn = !!on; }, setBoardTime(wt) { G.w0 = wt - G.t; G.noSync = true; if (G.cur) G.cur.last = -1; }, setNetSkew(ms) { netSkew = ms; }, syncClock, get netSkew() { return netSkew; }, setBias(fn) { Bd.hooks.bias = fn; },
+  // staging helpers for tests / screenshots (local candles, not part of the shared board)
+  spawnLiqAt(col, y) { const x = col * CW + CW / 2; return addCand('liq', x, y, { w: 34, h: 70, wickUp: 16, wickDn: 18, fall: 1, x0: x, home: 0, liq: true }); },
+  armLiqWarn(col) { const x = col * CW + CW / 2, w = { col, x, t: 0, dur: 0.85, born: G.t }; (G.liqWarns = G.liqWarns || []).push(w); return w; },
+  beginLiq, updateLiqSeq, skipLiqSeq, simRound, liqAppearY, tickLiqWarns, drawLiqWarns, pRed, baseRed,
   RC, CARDS_MARKER, PK, OL, TL, COLL, TOAST, packSkip, packSkipNow, packUpdate, tearAdvance, packFinish, openCollection, collBack, collLayout, collSort, viewCard, shareCard, exportCollection, cardStatsFromRound, cardsAtRoundEnd, priceNow, packsOpened, pfRunQueued, collRefresh,
   setClock(ms) { clockOffset = ms; }, msToReset, utcDay, fmt, bankKey,
-  consts: { START_BANK, BANK_CAP, M_START, M_CAP, CAP_AT, M_GREEN, M_GREEN_PCT, M_WHALE, M_WHALE_PCT, M_RED_FLAT, M_RED_FRAC, M_RUG, M_RUG_PCT, M_CLOSE, M_BULLSTART, M_BULL_PCT, M_DRAIN, LEV_ADD, LEV_PCT, LEV_P3, LEV_P10, LEV_PTRAP, LEV_P100, PATH_PAD, LAT_PAD, LAT_BASE, MOVE_BOOST_K, SPEED_KNEE, SPEED_MAX, SPEED_EASE_DOWN, SPEED_EASE_UP, CAGE_ROWS, CAGE_FALL, CAGE_GAP_W, CAGE_RED_W, LEV100_T0, LEV100_TSPAN, LEV100_RM, LEV100_STREAK, LIQ_T0, LIQ_CD, LIQ_WARN_MIN, LIQ_WARN_MAX, LIQ_MIN_TRAVEL, LIQ_P0, LIQ_HOME_RM, LIQ_HOME_SPD, LIQ_HOME_MAX, LIQ_SEQ, TIME_LIMIT }
+  consts: { START_BANK, BANK_CAP, M_START, M_CAP, CAP_AT, M_GREEN, M_GREEN_PCT, M_WHALE, M_WHALE_PCT, M_RED_FLAT, M_RED_FRAC, M_RUG, M_RUG_PCT, M_CLOSE, M_BULLSTART, M_BULL_PCT, M_DRAIN, LEV_ADD, LEV_PCT, MOVE_BOOST_K, SPEED_KNEE, SPEED_MAX, SPEED_EASE_DOWN, SPEED_EASE_UP, LIQ_SEQ, TIME_LIMIT }
 };
 
 initPlayFun();

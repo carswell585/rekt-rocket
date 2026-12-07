@@ -30,7 +30,7 @@ const start = (page, stake) => S(page, (stake) => { const pd = window.__pd; pd.e
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
   let { ctx, page } = await mk(browser, { tag: 'liq' });
   await fresh(page, url);
-  ok('LIQ-CANDLES-v1 marker is present', await S(page, () => window.__pd.LIQ_MARKER === 'LIQ-CANDLES-v1' && window.__pd.consts.LIQ_P0 > 0));
+  ok('LIQ-CANDLES-v1 marker is present', await S(page, () => window.__pd.LIQ_MARKER === 'LIQ-CANDLES-v1' && window.__pd.Bd.T.LIQ_Q > 0));
 
   // ───────── 1. contact ends the round, stake is lost, card is LIQUIDATED ─────────
   const pre = await start(page, 250);
@@ -93,61 +93,40 @@ const start = (page, stake) => S(page, (stake) => { const pd = window.__pd; pd.e
   });
   ok('cashing out before contact keeps the leverage (3.2x LEV, no price feed in this test → 0 points, wager refunded)', cashed.reason === 'cash' && cashed.final === 3.2 && cashed.payout === 250 && cashed.bal === 1000 && cashed.lives === 3, cashed);
 
-  // ───────── 4. telegraph duration and fair travel time ─────────
-  await start(page, 100);
+  // ───────── 4. telegraph duration and fair travel time (from the shared schedule everybody gets) ─────────
   const fair = await S(page, () => {
-    const pd = window.__pd, G = pd.G, C = pd.consts;
-    G.t = 20; G.rm = 3; G.px = G.target = 180; G.liqCD = 0; G.liqWarns = []; G.cands = []; G.rugWarn = 0; G.rugPending = false; G.cageUntil = 0;
-    const durs = [], travels = [], cols = [];
-    for (let i = 0; i < 80; i++) {
-      G.liqWarns = []; G.liqCD = 0;
-      const w = pd.armLiqWarn();
-      if (!w) continue;
-      durs.push(w.dur);
-      const c = pd.releaseLiq(w);
-      G.liqWarns = [];
-      if (!c) continue;
-      const v = Math.max(80, pd.speed() * (c.fall || 1));
-      travels.push((pd.PY - c.y) / v);
-      cols.push(Math.floor(c.x / pd.CW));
-      c.dead = true; G.cands = G.cands.filter(k => !k.dead);
+    const Bd = window.__pd.Bd, T0 = 1790000040, K = Bd.K, durs = [], travels = [];
+    for (const coin of ['BTC', 'ETH', 'SOL']) for (let k = 0; k < 80; k++) {
+      const items = Bd.range(coin, T0 + k * 60, T0 + k * 60 + 60), warns = items.filter(i => i.kind === 'liqwarn'), liqs = items.filter(i => i.c && i.c.type === 'liq');
+      warns.forEach((w, i) => {
+        durs.push(w.dur); const l = liqs[i]; if (!l || Math.abs(l.t - (w.t + w.dur)) > 1e-6 || l.c.x !== w.x) { durs.push(99); return; }
+        const cc = Object.assign({}, l.c, { ts: l.t, y0: l.c.y }); let lo = l.t, hi = l.t + 8; for (let j = 0; j < 40; j++) { const mid = (lo + hi) / 2; if (Bd.yAt(cc, mid) < K.PY) lo = mid; else hi = mid; }
+        travels.push(lo - l.t);
+      });
     }
-    const minD = Math.min(...durs), maxD = Math.max(...durs), minT = Math.min(...travels);
-    return { n: durs.length, minD, maxD, minT, meanT: travels.reduce((a, b) => a + b, 0) / travels.length, warnMin: C.LIQ_WARN_MIN, warnMax: C.LIQ_WARN_MAX, travelMin: C.LIQ_MIN_TRAVEL };
+    return { n: durs.length, minD: Math.min(...durs), maxD: Math.max(...durs), minT: Math.min(...travels), meanT: travels.reduce((a, b) => a + b, 0) / travels.length, warnMin: Bd.T.LIQ_WARN_MIN, warnMax: Bd.T.LIQ_WARN_MAX };
   });
-  ok('every liquidation is telegraphed for 0.70–1.00s', fair.n >= 60 && fair.minD >= 0.70 - 1e-9 && fair.maxD <= 1.00 + 1e-9, fair);
-  ok('appear-y always leaves at least 0.95s of travel time at the current fall speed', fair.minT >= 0.95 - 1e-6, fair);
+  ok('every liquidation is telegraphed for 0.70–1.00s, and the candle appears in the telegraphed column exactly when it ends', fair.n >= 200 && fair.minD >= 0.70 - 1e-9 && fair.maxD <= 1.00 + 1e-9, fair);
+  ok('appear-y always leaves at least 0.95s of travel time to the rocket row', fair.minT >= 0.95 - 1e-6, fair);
 
   // ───────── 5. never in the only escape lane of a rug or a 100x cage ─────────
   const lanes = await S(page, () => {
-    const pd = window.__pd, G = pd.G;
-    const rugHits = [], cageHits = [];
-    // rug: 2-col safe lane at gap 2–3
-    G.t = 30; G.rm = 4; G.rugWarn = 1; G.rugPending = false; G.rugGap = 2; G.cands = []; G.cageUntil = 0; G.cageGaps = null; G.liqWarns = [];
-    for (let i = 0; i < 200; i++) {
-      G.px = (i % 6) * pd.CW + pd.CW / 2; G.liqCD = 0; G.liqWarns = [];
-      const col = pd.pickLiqCol();
-      if (col === 2 || col === 3) rugHits.push(col);
+    const Bd = window.__pd.Bd, T0 = 1790000040, T = Bd.T; let liqN = 0, inRug = 0, inCage = 0, rugWins = 0, cageWins = 0, mism = 0;
+    for (const coin of ['BTC', 'ETH', 'SOL']) for (let k = 0; k < 120; k++) {
+      const mi = Math.floor((T0 + k * 60) / 60), sk = Bd.skeleton(coin, mi), base = mi * 60, items = Bd.range(coin, T0 + k * 60, T0 + k * 60 + 60);
+      rugWins += sk.forb.filter(f => f.what === 'rug').length; cageWins += sk.forb.filter(f => f.what === 'cage').length;
+      // the rug's real gap columns (the two without a rug candle) must be the forbidden ones
+      for (const f of sk.forb) if (f.what === 'rug') { const row = items.filter(i => i.kind === 'cand' && i.c.type === 'rug' && Math.abs(i.t - (f.t0 + T.RUG_WARN + base)) < 1e-6).map(i => Math.floor(i.c.x / 60)); const gap = [0, 1, 2, 3, 4, 5].filter(c => !row.includes(c)); if (gap.join() !== [...f.cols].sort().join()) mism++; }
+      for (const l of items.filter(i => i.kind === 'liqwarn')) {
+        liqN++; const m = l.t - base, col = l.col;
+        for (const f of sk.forb) if (f.t1 >= m && f.t0 <= m + l.dur + T.LIQ_LIFE && f.cols.has(col)) { if (f.what === 'rug') inRug++; else inCage++; }
+      }
     }
-    const rugForbidden = [...pd.liqForbiddenCols()];
-    // cage path: gaps 1-2, 2-3, 1-2, 2-3, 1-2
-    G.rugWarn = 0; G.rugPending = false; G.cands = []; G.cageUntil = G.t + 8; G.cageGaps = [1, 2, 1, 2, 1];
-    for (let i = 0; i < 200; i++) {
-      G.px = (i % 6) * pd.CW + pd.CW / 2; G.liqCD = 0; G.liqWarns = [];
-      const col = pd.pickLiqCol();
-      if (col === 1 || col === 2 || col === 3) cageHits.push(col);
-    }
-    const cageForbidden = [...pd.liqForbiddenCols()];
-    // a warning that is in a lane which later becomes the rug escape is cancelled
-    G.cageUntil = 0; G.cageGaps = null; G.rugWarn = 0; G.rugGap = 0; G.liqWarns = [];
-    const w = pd.armLiqWarn(4);
-    G.rugWarn = 1; G.rugGap = 4; // column 4–5 becomes the only escape (gapW=2 at t=30)
-    const spawned = pd.releaseLiq(w);
-    return { rugHits: rugHits.length, rugForbidden, cageHits: cageHits.length, cageForbidden, cancelled: !spawned, warnCol: w && w.col };
+    return { liqN, inRug, inCage, rugWins, cageWins, mism };
   });
-  ok('liquidation candles never spawn in the only escape lane of a rug wall', lanes.rugHits === 0 && lanes.rugForbidden.includes(2) && lanes.rugForbidden.includes(3), lanes);
-  ok('liquidation candles never spawn in a 100x cage path', lanes.cageHits === 0 && lanes.cageForbidden.includes(1) && lanes.cageForbidden.includes(2) && lanes.cageForbidden.includes(3), lanes);
-  ok('a pending telegraph is cancelled if its column becomes a rug escape lane', lanes.cancelled === true, lanes);
+  ok('liquidation candles never spawn in the only escape lane of a rug wall', lanes.rugWins > 100 && lanes.inRug === 0 && lanes.mism === 0, lanes);
+  ok('liquidation candles never spawn in a 100x cage path', lanes.cageWins > 30 && lanes.inCage === 0 && lanes.liqN > 300, lanes);
+  ok('the liquidation schedule is part of the shared board: two observers see the same liq warnings', await S(page, () => { const Bd = window.__pd.Bd, T0 = 1790000040, f = () => Bd.digest(Bd.range('SOL', T0, T0 + 600).filter(i => i.kind === 'liqwarn' || (i.c && i.c.type === 'liq'))); return f() === f() && f().length > 500; }));
 
   // ───────── 6. 100x red trap is still only a multiplier wipe (not this new candle) ─────────
   await S(page, () => { window.__pd.bank.bal = 1000; window.__pd.bankSave(); });

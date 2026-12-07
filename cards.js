@@ -461,7 +461,7 @@ function drawStats(ctx, card, P, y0) {
     T(ctx, c[1], x + 6, y + 23, 12.5, c[2] || '#ffffff', 'left', 800, cw - 10);
   }));
 }
-// The score card's math, in two steps:  LEVERAGE × % MOVE = LEVERAGED %   then   LEVERAGED % × WAGER = POINTS
+// The score card's math, in two steps:  LEVERAGE × % MOVE = LEVERAGED %   then   LEVERAGED % × WAGER = REKT FUEL
 function eqBox(ctx, x, y, w, h, label, val, col, fill) {
   ctx.fillStyle = fill || 'rgba(255,255,255,0.07)'; rrPath(ctx, x, y, w, h, 5); ctx.fill();
   T(ctx, label, x + w / 2, y + 8.5, 6, '#8aa0d8', 'center', 800, w - 4);
@@ -476,7 +476,7 @@ function drawMath(ctx, card, P, y0) {
     T(ctx, 'FINAL LEVERAGE', 20, y0 + 9, 7, '#8aa0d8', 'left', 800);
     T(ctx, fmtLev(s.final), 18, y0 + 41, 36, Y, 'left', 900, 160);
     const L = [['WAGER', s.practice ? 'PRACTICE' : fmtPts1(s.stake), W], ['RETURN', s.practice ? '--' : fmtPts1(s.payout), Y], ['NET', s.practice ? '--' : fmtPnl(s.net), s.net > 0 ? G : s.net < 0 ? R : W]];
-    L.forEach((l, i) => { const yy = y0 + 12 + i * 16; T(ctx, l[0], 192, yy, 7.5, '#8aa0d8', 'left', 800); T(ctx, l[1] + (s.practice ? '' : ' pts'), 306, yy, 12, l[2], 'right', 800, 92); });
+    L.forEach((l, i) => { const yy = y0 + 12 + i * 16; T(ctx, l[0], 192, yy, 7.5, '#8aa0d8', 'left', 800); T(ctx, l[1] + (s.practice ? '' : ' FUEL'), 306, yy, 12, l[2], 'right', 800, 92); });
     return;
   }
   const rr1 = y0 + 1, rr2 = y0 + 1 + BH + 4;
@@ -497,10 +497,10 @@ function drawMath(ctx, card, P, y0) {
     T(ctx, '=', bx(1) + BW + OP / 2, rr1 + BH - 7, 14, '#cfd8ff', 'center', 900);
   }
   // step 2
-  const pts = s.practice ? '--' : fmtPnl(s.net) + ' pts';
+  const pts = s.practice ? '--' : fmtPnl(s.net) + ' FUEL';
   eqBox(ctx, bx(0), rr2, BW, BH, 'LEVERAGED %', liq ? '\u2212100%' : (s.levPct == null ? '--' : fmtPctS(s.levPct)), liq ? R : lc);
-  eqBox(ctx, bx(1), rr2, BW, BH, 'WAGER', s.practice ? 'PRACTICE' : fmtPts1(s.stake) + ' pts', W);
-  eqBox(ctx, bx(2), rr2, BW, BH, s.practice ? 'POINTS' : 'POINTS \u00B7 RETURN ' + fmtPts1(s.payout), pts, s.practice ? '#8aa0d8' : s.net > 0 ? G : s.net < 0 ? R : W, s.net > 0 ? 'rgba(38,224,164,0.18)' : s.net < 0 ? 'rgba(255,92,112,0.18)' : 'rgba(255,255,255,0.13)');
+  eqBox(ctx, bx(1), rr2, BW, BH, 'WAGER', s.practice ? 'PRACTICE' : fmtPts1(s.stake) + ' FUEL', W);
+  eqBox(ctx, bx(2), rr2, BW, BH, s.practice ? 'REKT FUEL' : 'REKT FUEL \u00B7 RETURN ' + fmtPts1(s.payout), pts, s.practice ? '#8aa0d8' : s.net > 0 ? G : s.net < 0 ? R : W, s.net > 0 ? 'rgba(38,224,164,0.18)' : s.net < 0 ? 'rgba(255,92,112,0.18)' : 'rgba(255,255,255,0.13)');
   T(ctx, '\u00D7', bx(0) + BW + OP / 2, rr2 + BH - 7, 14, '#cfd8ff', 'center', 900);
   T(ctx, '=', bx(1) + BW + OP / 2, rr2 + BH - 7, 14, '#cfd8ff', 'center', 900);
 }
@@ -508,7 +508,7 @@ function drawFooter(ctx, card, y0) {
   const s = card.stats;
   T(ctx, fmtDate(s.ts), 16, y0 + 11, 8, '#9fb3e8', 'left', 700);
   T(ctx, 'PILOT ' + s.pid, 304, y0 + 11, 8, '#9fb3e8', 'right', 700);
-  T(ctx, 'carswell585.github.io/rekt-rocket \u00B7 POINTS ONLY \u00B7 NO REAL MONEY' + (s.practice ? ' \u00B7 PRACTICE' : ''), CW / 2, y0 + 24, 7, '#6f82b8', 'center', 700, 290);
+  T(ctx, 'carswell585.github.io/rekt-rocket \u00B7 REKT FUEL: NO CASH VALUE' + (s.practice ? ' \u00B7 PRACTICE' : ''), CW / 2, y0 + 24, 7, '#6f82b8', 'center', 700, 290);
 }
 
 /* ───────── frame ───────── */
@@ -706,7 +706,7 @@ function importJSON(str) {      // future cross-device collecting: verifies each
 }
 
 /* ───────── PNG export + share ───────── */
-const shareText = (card) => 'My Rekt Rocket ' + RARITY[card.rarity].name + ' card "' + card.title + '" \u2014 ' + fmtLev(card.stats.final) + ' leverage (' + card.stats.coin + ', points only) ' + GAME_URL;
+const shareText = (card) => 'My Rekt Rocket ' + RARITY[card.rarity].name + ' card "' + card.title + '" \u2014 ' + fmtLev(card.stats.final) + ' leverage (' + card.stats.coin + ', REKT FUEL, no cash value) ' + GAME_URL;
 const fileName = (card) => 'rekt-rocket-' + card.id.replace('#', '') + '.png';
 function toBlob(card, scale) { const c = renderCanvas(card, scale || 2); return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('toBlob failed')), 'image/png')); }
 function download(blob, name) {

@@ -25,7 +25,7 @@ const AI = require('./liq-ai');
   const TUNE = process.argv[3] ? JSON.parse(process.argv[3]) : null;
   const res = await page.evaluate(async ({ AI, nArg, TUNE }) => {
     eval(AI);
-    const pd = window.__pd; const CASH_ARGS = TUNE; if (TUNE && (TUNE.LIQ_P0 != null || TUNE.RED_EASE != null)) pd.tune(TUNE);
+    const pd = window.__pd; const CASH_ARGS = TUNE; if (TUNE && (TUNE.T || TUNE.RED_EASE != null)) pd.tune(TUNE);
     const run = (mode, n, cfg) => {
       cfg = cfg || {};
       const out = [];

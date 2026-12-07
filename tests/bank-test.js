@@ -113,7 +113,7 @@ const freezeNoon = async (page) => page.evaluate(() => {
   // deterministic payout: set multiplier 1.5 and cash out → floor(250*1.5)=375
   const before = await S(page, () => window.__pd.bank.bal);
   await nudge(page, 0.1);
-  const mid = await S(page, () => { const G = window.__pd.G; G.rm = 15; G.lives = 3; return { state: window.__pd.state, stake: G.stake }; });
+  const mid = await S(page, () => { const G = window.__pd.G; G.noBoard = true; G.cands = []; G.rm = 15; G.lives = 3; return { state: window.__pd.state, stake: G.stake }; });
   await page.mouse.move(0, 0);
   const cr = await S(page, () => window.__pd.CASH_R); await clickLogical(page, cr.x + cr.w / 2, cr.y + cr.h / 2); await page.waitForTimeout(100);
   await page.waitForTimeout(400);
@@ -357,81 +357,44 @@ const freezeNoon = async (page) => page.evaluate(() => {
   });
   ok('100x trap liquidates to 0x, costs a heart, shows LIQUIDATED', liq.lives === 2 && liq.rm === 0 && liq.st === 'play' && liq.banner === 'LIQUIDATED', liq);
 
-  // 100x cages: 220 generated zig-zag cages across a range of speeds, all reachable
+  // 100x cages: 220 generated zig-zag plans across a range of moments, all reachable; then the live schedule itself
   const cages = await page.evaluate(() => {
-    const pd = window.__pd, out = [], rms = [8, 12, 50, 80, 99], ts = [50, 60, 80, 110, 150];
+    const Bd = window.__pd.Bd, out = [], ms = [16, 22, 28, 34, 38];
     for (let i = 0; i < 220; i++) {
-      pd.enterBet(); pd.setStake(10); pd.startRound();
-      const G = pd.G, rm = rms[i % rms.length];
-      G.t = ts[i % ts.length]; G.rm = rm; G.speedF = pd.speedTarget(rm);
-      G.bull = (i % 9 === 0) ? 4 : 0;
-      G.lev100 = false; G.lev100Ok = true; G.lev100At = 45; G.rugT = 30; G.rugWarn = 0; G.rugPending = false; G.cands = [];
-      const info = pd.spawnCage100();
+      const R = Bd.mulberry32(1000 + i * 7919), m = ms[i % ms.length], info = Bd.planCage(R, m);
       if (!info) { out.push({ ok: false, i, reason: 'nospawn' }); continue; }
-      const v = pd.validateCagePlan(info);
-      const has100 = G.cands.some(c => c.type === 'g' && c.lev === 100);
-      const trapInLane = (info.traps || []).some(t => {
-        const g = info.gaps[t.row];
-        return t.col >= g && t.col < g + info.gapW;
-      });
-      const zig = info.gaps && info.gaps.length === 5 && info.gaps.every((g, k) => !k || Math.abs(g - info.gaps[k - 1]) === 1);
-      out.push({ ok: !!(v && v.ok && has100 && !trapInLane && zig && info.fall === 1.22), i, reason: v && v.reason, clear: v && v.clear, dy: info.dy, minDy: v && v.minDy, gaps: info.gaps, has100, trapInLane, zig, n: G.cands.length });
+      const v = Bd.validateCagePlan(info, m);
+      const trapInLane = (info.traps || []).some(t => { const g = info.gaps[t.row]; return t.col >= g && t.col < g + info.gapW; });
+      const zig = info.gaps.length === 5 && info.gaps.every((g, k) => !k || Math.abs(g - info.gaps[k - 1]) === 1);
+      out.push({ ok: !!(v && v.ok && !trapInLane && zig && info.fall === 1.22), i, reason: v && v.reason, gaps: info.gaps, trapInLane, zig });
     }
     return { n: out.length, pass: out.filter(c => c.ok).length, sample: out[0], fail: out.find(c => !c.ok) || null };
   });
-  ok('100x zig-zag cages always have a reachable path (220 generated)', cages.pass === cages.n && cages.n === 220, cages);
+  ok('100x zig-zag cages always have a reachable path (220 generated plans)', cages.pass === cages.n && cages.n === 220, cages);
 
-  // spawn rates over a long simulated run (normal rows + 10x + 100x)
+  // spawn rates over the shared schedule: 180 minutes of BTC / ETH / SOL (not one player's luck: this IS the board everybody gets)
   const rates = await page.evaluate(() => {
-    const pd = window.__pd;
-    pd.enterBet(); pd.setStake(10); pd.startRound();
-    const G = pd.G;
-    G.cands = []; G.lev100 = false; G.lev100At = 45; G.rugT = 99; G.rugWarn = 0; G.trapCD = 0;
-    let g3 = 0, g10 = 0, g100 = 0, r3 = 0, r10 = 0, r100 = 0, rows = 0;
-    for (let t = 0; t <= 180; t += 0.5) {
-      G.t = t;
-      const before = G.cands.length;
-      pd.spawnRow(false);
-      rows++;
-      for (const c of G.cands) {
-        if (c.type === 'g' && c.lev === 3) g3++;
-        if (c.type === 'g' && c.lev === 10) g10++;
-        if (c.type === 'g' && c.lev === 100) g100++;
-        if (c.type === 'r' && c.lev === 3) r3++;
-        if (c.type === 'r' && c.lev === 10) r10++;
-        if (c.type === 'r' && c.lev === 100) r100++;
+    const Bd = window.__pd.Bd, T0 = 1790000040;
+    let g3 = 0, g10 = 0, g100 = 0, r3 = 0, r10 = 0, r100 = 0, rows = 0, minutes = 0, max100 = 0, cageMin = 0;
+    for (const coin of ['BTC', 'ETH', 'SOL']) for (let k = 0; k < 60; k++) {
+      minutes++;
+      const items = Bd.range(coin, T0 + k * 60 + 7 * 60 * 60 * (coin === 'ETH' ? 1 : coin === 'SOL' ? 2 : 0), T0 + k * 60 + 60 + 7 * 60 * 60 * (coin === 'ETH' ? 1 : coin === 'SOL' ? 2 : 0));
+      const ts = new Set(); let m100 = 0;
+      for (const it of items) {
+        if (it.kind !== 'cand') continue; const c = it.c;
+        if (!c.cage && !c.rug && c.type !== 'liq') ts.add(it.t.toFixed(3));
+        if (c.type === 'g' && c.lev === 3) g3++; if (c.type === 'g' && c.lev === 10) g10++; if (c.type === 'g' && c.lev === 100) { g100++; m100++; }
+        if (c.type === 'r' && c.lev === 3 && !c.cage) r3++; if (c.type === 'r' && c.lev === 10 && !c.cage) r10++; if (c.type === 'r' && c.lev === 100) r100++;
       }
-      G.cands = [];
+      rows += ts.size; max100 = Math.max(max100, m100); if (m100) cageMin++;
     }
-    return { rows, g3, g10, g100, r3, r10, r100, traps: r3 + r10 + r100 };
+    return { minutes, rows, g3, g10, g100, r3, r10, r100, traps: r3 + r10 + r100, max100, cageRate: +(cageMin / minutes).toFixed(3) };
   });
-  ok('3x greens are fairly common over a 180s sim (~8–20% of rows)', rates.g3 / rates.rows > 0.05 && rates.g3 / rates.rows < 0.25, rates);
-  ok('10x greens are uncommon (roughly 1–8% of rows after the 12s mark)', rates.g10 / rates.rows > 0.005 && rates.g10 / rates.rows < 0.08, rates);
-  ok('100x green appears at most once in a simulated 180s run', rates.g100 <= 1, rates);
-  ok('red traps appear, and 3x traps outnumber 100x traps', rates.traps > 5 && rates.r3 > rates.r100, rates);
-
-  // 100x rarity over many full simulated rounds (eligible play, t to 180s)
-  const rarity = await page.evaluate(() => {
-    const pd = window.__pd;
-    let hits = 0, n = 400;
-    for (let r = 0; r < n; r++) {
-      pd.enterBet(); pd.setStake(10); pd.startRound();
-      const G = pd.G;
-      G.rm = 12; G.streak = 12; G.rugT = 99; G.rugWarn = 0; G.rugPending = false; G.trapCD = 0; G.cands = [];
-      G.speedF = 1;
-      let got = 0;
-      for (let t = 0; t <= 180; t += 0.5) {
-        G.t = t;
-        pd.spawnRow(false);
-        if (G.cands.some(c => c.type === 'g' && c.lev === 100)) got++;
-        G.cands = [];
-        if (G.lev100) break;
-      }
-      if (got) hits++;
-    }
-    return { n, hits, rate: hits / n };
-  });
-  ok('100x appears in roughly 30% of eligible rounds (20–42% over 400 sims)', rarity.rate >= 0.20 && rarity.rate <= 0.42, rarity);
+  ok('3x greens are fairly common (~5–25% of rows)', rates.g3 / rates.rows > 0.05 && rates.g3 / rates.rows < 0.25, rates);
+  ok('10x greens are uncommon (roughly 0.5–8% of rows)', rates.g10 / rates.rows > 0.005 && rates.g10 / rates.rows < 0.08, rates);
+  ok('100x green appears at most once per UTC minute (one cage at a time)', rates.max100 <= 1, rates);
+  ok('red traps appear, and 3x traps outnumber 100x traps', rates.traps > 50 && rates.r3 > rates.r100, rates);
+  ok('100x cage is on the board in roughly 30% of UTC minutes (20–42% over 180)', rates.cageRate >= 0.20 && rates.cageRate <= 0.42, rates);
 
   // Speed curve and drop easing
   const curve = await page.evaluate(() => {
@@ -462,7 +425,7 @@ const freezeNoon = async (page) => page.evaluate(() => {
     await page.evaluate((src) => {
       const pd = window.__pd, G = pd.G;
       G.cands = []; G.texts = []; G.parts = []; G.bannerT = 0; G.flash = 0; G.shake = 0; G.crashT = 0; G.crashDur = 0; G.capFlash = 0;
-      G.spawnT = 99; G.rugT = 99; G.rugWarn = 0; G.bull = 0; G.invuln = 0;
+      G.noBoard = true; G.rugWarn = 0; G.bull = 0; G.invuln = 0;
       G.px = G.target = 180; G.rm = 1; G.lives = 3; G.streak = 0;
       eval(src)(pd);
     }, `(${fn.toString()})`);

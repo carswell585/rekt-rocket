@@ -76,7 +76,7 @@ const clearTxt = async (page) => { await S(page, () => { window.__txt.length = 0
   await page.screenshot({ path: path.join(shots, 'pick-1-phone.png') });
   await page.screenshot({ path: path.join(shots, 'cap-hold-1-pick-reminder-phone.png') });
   let t = await txt(page);
-  ok('pick screen shows the two-step math and the −100% cap', t.some(s => /LEVERAGE × % MOVE/.test(s[0])) && t.some(s => /LEVERAGED %\s+×\s+WAGER\s+=\s+POINTS/.test(s[0])) && t.some(s => /capped at −100%/.test(s[0])), t.filter(s => /LEVERAGE|WRONG/.test(s[0])));
+  ok('pick screen shows the two-step math and the −100% cap', t.some(s => /LEVERAGE × % MOVE/.test(s[0])) && t.some(s => /LEVERAGED %\s+×\s+WAGER\s+=\s+REKT FUEL/.test(s[0])) && t.some(s => /capped at −100%/.test(s[0])), t.filter(s => /LEVERAGE|WRONG/.test(s[0])));
   ok('pick screen reminds: long or short, the rocket always wants green candles', t.some(s => /LONG OR SHORT, THE ROCKET ALWAYS/.test(s[0])) && t.some(s => /WANTS GREEN CANDLES/.test(s[0])) && t.some(s => /Greens build leverage; your call decides if that leverage wins or loses/.test(s[0])), t.filter(s => /ROCKET|GREEN CANDLES|Greens build/.test(s[0])));
   await page.keyboard.press('Enter'); await page.waitForTimeout(150);
   ok('Enter alone does not skip the call (a choice is required)', (await S(page, () => window.__pd.state)) === 'pick');
@@ -137,13 +137,13 @@ const clearTxt = async (page) => { await S(page, () => { window.__txt.length = 0
   ok('big live price is GREEN above the open and the line says "▲ ABOVE OPEN +0.050%"', has(/^\$46,023\.00$/, '#19f0a0') && has(/^▲ ABOVE OPEN \+0\.050%$/, '#19f0a0') && has(/^OPEN \$46,000\.00$/), t.filter(s => /\$|OPEN/.test(s[0])).slice(0, 8));
   ok('mini chart strip draws the open tag and the LONG marker', has(/^46,000$/) && has(/^▲ LONG$/), t.filter(s => /^46|^▲|^▼/.test(s[0])));
   ok('HUD shows overall leverage as "37.0x LEV" (not "multiplier") and MAX cap', has(/^37\.0x LEV$/) && has(/^MAX 100x LEV$/) && !t.some(s => /multiplier|MULT/i.test(s[0])), t.filter(s => /LEV|MULT/i.test(s[0])));
-  ok('projected P&L in two steps: "37.0x × +0.050% = +1.85%" and "P&L +1.85 pts"', has(/^37\.0x × \+0\.050% = \+1\.85%$/) && has(/^P&L \+1\.85 pts$/), t.filter(s => /P&L|×/.test(s[0])));
-  ok('cash button shows leveraged % × wager = points', has(/^\+1\.85% × 100 pts = \+1\.85 pts  → returns 101\.85$/), t.filter(s => /returns/.test(s[0])));
+  ok('projected P&L in two steps: "37.0x × +0.050% = +1.85%" and "P&L +1.85 pts"', has(/^37\.0x × \+0\.050% = \+1\.85%$/) && has(/^P&L \+1\.85 FUEL$/), t.filter(s => /P&L|×/.test(s[0])));
+  ok('cash button shows leveraged % × wager = points', has(/^\+1\.85% × 100 = \+1\.85 FUEL  → returns 101\.85$/), t.filter(s => /returns/.test(s[0])));
   await page.screenshot({ path: path.join(shots, 'lev-3-hud-winning-phone.png') });
   await S(page, () => { const pd = window.__pd; pd.feedApplyPrice(pd.G.open.p - 31, Date.now() + 10); });
   await clearTxt(page); t = await txt(page);
   ok('LONG below open: chip "✘ LOSING" in red, price red, "▼ BELOW OPEN −0.067%"', has(/^▲ LONG ✘ LOSING$/, '#ff3b5c') && has(/^\$45,969\.00$/, '#ff3b5c') && has(/^▼ BELOW OPEN −0\.067%$/, '#ff3b5c'), t.filter(s => /OPEN|LONG|WINN|LOS|\$/.test(s[0])));
-  ok('losing: negative leveraged % in red (37.0x × −0.067% = −2.49%) and P&L −2.49 pts', has(/^37\.0x × −0\.067% = −2\.49%$/, '#ff3b5c') && has(/^P&L −2\.49 pts$/, '#ff3b5c'), t.filter(s => /P&L|×/.test(s[0])));
+  ok('losing: negative leveraged % in red (37.0x × −0.067% = −2.49%) and P&L −2.49 pts', has(/^37\.0x × −0\.067% = −2\.49%$/, '#ff3b5c') && has(/^P&L −2\.49 FUEL$/, '#ff3b5c'), t.filter(s => /P&L|×/.test(s[0])));
   await page.screenshot({ path: path.join(shots, 'lev-4-hud-losing-phone.png') });
   // life cap pins leverage; play continues with a CAPPED badge
   await S(page, () => { const pd = window.__pd, G = pd.G; G.lives = 3; G.rm = 99.5; G.hitCap = false; pd.addMult(1, 180, 200, '#fff', 'T'); pd.addMult(5, 180, 200, '#fff', 'T'); });
@@ -164,7 +164,7 @@ const clearTxt = async (page) => { await S(page, () => { window.__txt.length = 0
   ok('SHORT with price below open: price RED, chip "▼ SHORT ✔ WINNING" GREEN, "▼ BELOW OPEN" red', t.some(s => /^\$[\d,]+\.00$/.test(s[0]) && s[1] === '#ff3b5c') && has(/^▼ SHORT ✔ WINNING$/, '#19f0a0') && has(/^▼ BELOW OPEN/, '#ff3b5c'), t.filter(s => /SHORT|\$|OPEN/.test(s[0])));
   await S(page, () => { const pd = window.__pd; pd.feedApplyPrice(pd.G.open.p, Date.now() + 30); });
   await clearTxt(page); t = await txt(page);
-  ok('price exactly at the open: "= EVEN" and 0 points', has(/= EVEN$/) && has(/^P&L 0\.00 pts$/), t.filter(s => /EVEN|P&L/.test(s[0])));
+  ok('price exactly at the open: "= EVEN" and 0 points', has(/= EVEN$/) && has(/^P&L 0\.00 FUEL$/), t.filter(s => /EVEN|P&L/.test(s[0])));
   await S(page, () => window.__pd.endRound('cash')); await skipPack(page);
 
   // one-click cash out (large, no confirm, keys C and X)
@@ -184,19 +184,19 @@ const clearTxt = async (page) => { await S(page, () => { window.__txt.length = 0
   ok('a tap carried over from the wager screen (<0.2 s) is ignored', (await S(page, () => window.__pd.state)) === 'play');
   await S(page, () => window.__pd.endRound('cash')); await skipPack(page);
 
-  // safe zones: every 60 s of play, no candles of any kind, no liquidation telegraph, countdown, 5.5 s
+  // safe zones: aligned to the UTC minute (first 5.5 s), no candles of any kind, no liquidation telegraph, countdown, 5.5 s
   const Z = await S(page, () => {
     const pd = window.__pd, out = { tries: 0 };
     for (let tr = 0; tr < 40; tr++) {
       out.tries++;
       pd.enterCoin(); pd.confirmCoin(); pd.setPick('long'); pd.setStake(10); pd.startRound(); const G = pd.G;
-      G.invuln = 1e9; G.liqCD = 1e9; G.t = 40; G.rm = 5;
+      G.invuln = 1e9; G.rm = 5; G.noSync = true; G.cands = []; G.w0 = Math.floor(pd.worldNow() / 60) * 60 + 40; G.t = 0; G.cur = pd.makeCursor(pd.FEED.coin); pd.boardAdvance();   // join 20 s before a UTC minute boundary
       const seen = new Set(), zones = [], viol = [], pre = { newTypes: [], n: 0 }; let cur = null, lastPh = 'none', resumeAt = null, firstSpawnAfter = [], emptyRun = 0, maxEmpty = 0, runs = [];
       let steps = 0, dead = false, ctxn = 0;
       while (G.t < 135 && steps < 8000) {
-        G.liqCD = ((G.t > 53 && G.t < 59.5) || (G.t > 113 && G.t < 119.5)) ? 0 : 1e9;   // liquidations may arm right up to each zone (the guard must stop them)
         if (pd.state !== 'play') { dead = true; break; }
         G.lives = 3; G.invuln = 1e9; G.rm = Math.min(G.rm, 12);
+        for (const c of G.cands) if (c.type === 'liq' && c.y > 380) c.dead = true;   // keep the bot alive (liquidation is not what this check is about)
         pd.update(1 / 30); steps++;
         const alive = G.cands.filter(c => !c.dead && c.y < pd.H + 70);   // on-screen candles
         const ph = G.calmPh;
@@ -221,13 +221,13 @@ const clearTxt = async (page) => { await S(page, () => { window.__txt.length = 0
     }
     return out;
   });
-  ok('two safe zones in 135 s of play (at 60 s and 120 s)', Z.zones && Z.zones.length === 2 && Z.zones[0].start >= 60 && Z.zones[0].start < 70 && Z.zones[1].start >= 120 && Z.zones[1].start < 130, Z);
+  ok('two safe zones in 135 s of play, at the UTC minute boundaries (20 s and 80 s after joining at :40)', Z.zones && Z.zones.length === 2 && Z.zones[0].start >= 19.9 && Z.zones[0].start < 21.2 && Z.zones[1].start >= 79.9 && Z.zones[1].start < 81.2, Z);
   ok('safe zone lasts ~5.5 s', Z.zones && Z.zones.every(z => z.dur >= 5.4 && z.dur <= 5.7), Z.zones);
   ok('inside every safe zone: no candles of any kind, no liquidation/rug telegraph', Z.zones && Z.viol.length === 0 && Z.zones.every(z => z.n0 === 0 && z.clear), { viol: Z.viol, zones: Z.zones });
   ok('nothing new spawns while the field empties (only an already-announced rug row can)', Z.pre && Z.pre.newTypes.every(x => x === 'rug') && Z.pre.newTypes.length <= 1, Z.pre);
   ok('candles resume within ~1.5 s after the zone', Z.firstSpawnAfter && Z.firstSpawnAfter.length >= 2 && Z.firstSpawnAfter.every(x => x != null && x <= 1.6), Z.firstSpawnAfter);
   // visuals: real-time zone with the live render loop
-  await S(page, () => { const pd = window.__pd; pd.enterCoin(); pd.confirmCoin(); pd.setPick('long'); pd.setStake(100); pd.startRound(); const G = pd.G; G.invuln = 1e9; G.liqCD = 1e9; G.t = 58.8; G.rm = 21; G.lives = 3; });
+  await S(page, () => { const pd = window.__pd; pd.enterCoin(); pd.confirmCoin(); pd.setPick('long'); pd.setStake(100); pd.startRound(); const G = pd.G; G.invuln = 1e9; G.rm = 21; G.lives = 3; pd.setBoardTime(Math.ceil(pd.wtNow() / 60) * 60 - 1.2); });
   let zoneSeen = false;
   for (let i = 0; i < 80 && !zoneSeen; i++) { await page.waitForTimeout(150); zoneSeen = await S(page, () => window.__pd.G.calmPh === 'on' && window.__pd.G.calmT < 4.6 && window.__pd.G.calmT > 3.4); }
   await clearTxt(page); t = await txt(page);
@@ -257,8 +257,8 @@ const clearTxt = async (page) => { await S(page, () => { window.__txt.length = 0
   ok('card shows open and close DATE + TIME (local, with seconds and zone label)', rs.filter(s => /^[A-Z]{3} \d{1,2} · \d{1,2}:\d{2}:\d{2} (AM|PM) [A-Z]{2,5}[+\-0-9:]*$/.test(s)).length === 2, rs.filter(s => /:\d\d:\d\d/.test(s)));
   ok('card mini chart labels START / END times and the OPEN line price', rs.some(s => /^START \d{1,2}:\d{2}:\d{2}$/.test(s)) && rs.some(s => /^END \d{1,2}:\d{2}:\d{2}$/.test(s)) && rs.some(s => /^OPEN \$46,012\.50$/.test(s)), rs.filter(s => /START|END|OPEN/.test(s)));
   ok('card YOUR CALL shows LONG ✓ WIN (not RIGHT), and step 1: LEVERAGE 37.0x × LONG % MOVE +0.34% = LEVERAGED % +12.69%', rs.some(s => /LONG ✓ WIN/.test(s)) && !rs.some(s => /RIGHT/.test(s)) && rs.includes('LEVERAGE') && rs.includes('37.0x') && rs.includes('LONG % MOVE') && rs.includes('+0.34%') && rs.filter(s => s === '+12.69%').length === 2, rs.filter(s => /LONG|%|LEVER|x$|WIN|RIGHT/.test(s)));
-  ok('card step 2: LEVERAGED % +12.69% × WAGER 100 pts = POINTS +12.69 pts; badge CALLED IT', rs.includes('WAGER') && rs.includes('100 pts') && rs.includes('+12.69 pts') && rs.includes('POINTS · RETURN 112.69') && card.right.badges.includes('CALLED IT') && !rs.some(s => /MULTIPLIER|BONUS/i.test(s)), { b: card.right.badges, r: rs.filter(s => /pts|POINTS|WAGER/.test(s)) });
-  ok('wrong-call card: SHORT ✗ LOSE (not WRONG) in YOUR CALL, negative −17.14% × 250 = −42.86 pts, badge WRONG CALL, REKT styling off (loss < 50%)', card.wrong.strs.some(s => /SHORT ✗ LOSE/.test(s)) && !card.wrong.strs.some(s => /WRONG$/.test(s) && /SHORT|CALL/.test(s) && !/WRONG CALL/.test(s)) && card.wrong.strs.includes('−0.34%') && card.wrong.strs.includes('−17.14%') && card.wrong.strs.includes('−42.86 pts') && card.wrong.strs.includes('WRONG CALL') && card.wrong.badges.includes('WRONG CALL') && card.wrong.rekt === false, { s: card.wrong.strs.filter(x => /%|pts|WRONG|LOSE|WIN|RIGHT/.test(x)), rekt: card.wrong.rekt });
+  ok('card step 2: LEVERAGED % +12.69% × WAGER 100 pts = POINTS +12.69 pts; badge CALLED IT', rs.includes('WAGER') && rs.includes('100 FUEL') && rs.includes('+12.69 FUEL') && rs.includes('REKT FUEL · RETURN 112.69') && card.right.badges.includes('CALLED IT') && !rs.some(s => /MULTIPLIER|BONUS/i.test(s)), { b: card.right.badges, r: rs.filter(s => /pts|POINTS|WAGER/.test(s)) });
+  ok('wrong-call card: SHORT ✗ LOSE (not WRONG) in YOUR CALL, negative −17.14% × 250 = −42.86 pts, badge WRONG CALL, REKT styling off (loss < 50%)', card.wrong.strs.some(s => /SHORT ✗ LOSE/.test(s)) && !card.wrong.strs.some(s => /WRONG$/.test(s) && /SHORT|CALL/.test(s) && !/WRONG CALL/.test(s)) && card.wrong.strs.includes('−0.34%') && card.wrong.strs.includes('−17.14%') && card.wrong.strs.includes('−42.86 FUEL') && card.wrong.strs.includes('WRONG CALL') && card.wrong.badges.includes('WRONG CALL') && card.wrong.rekt === false, { s: card.wrong.strs.filter(x => /%|FUEL|WRONG|LOSE|WIN|RIGHT/.test(x)), rekt: card.wrong.rekt });
   ok('flat card says FLAT', card.flat.strs.some(s => /^FLAT$/.test(s)) && card.flat.strs.some(s => /· FLAT/.test(s)), card.flat.strs.filter(s => /FLAT/.test(s)));
   const liqCard = await S(page, () => { const RC = window.RC || window.__pd.RC; const c = RC.build({ coin: 'BTC', ts: Date.now(), reason: 'liq', src: 'live', open: 46000, close: 46184, pid: 'ABC123', stake: 100, final: 0, payout: 0, net: -100, balAfter: 900, peak: 40, time: 40, caught: 20, bestStreak: 8, redsHit: 0, trapsDodged: 1, trapsHit: 0, lev3: 1, lev10: 0, lev100: 0, rugs: 0, bulls: 0, lives: 0, maxSpeed: 1.2, liq: 1, dias: 0, shieldSaves: 0, pick: 'long', pickRes: 'right', openTs: Date.UTC(2026, 11, 6, 17, 13, 2), closeTs: Date.UTC(2026, 11, 6, 17, 13, 42) }, 779); window.__txt.length = 0; RC.renderCanvas(c, 1); return { strs: window.__txt.map(s => s[0]), badges: c.badges }; });
   ok('liquidated card YOUR CALL shows LOSE (even if the price call was right), and keeps the LIQUIDATED label', liqCard.strs.some(s => /LONG ✗ LOSE/.test(s)) && !liqCard.strs.some(s => /RIGHT/.test(s)) && liqCard.strs.includes('LIQUIDATED') && liqCard.badges.includes('LIQUIDATED'), { s: liqCard.strs.filter(x => /LONG|WIN|LOSE|RIGHT|LIQ/.test(x)), b: liqCard.badges });
@@ -342,7 +342,7 @@ const clearTxt = async (page) => { await S(page, () => { window.__txt.length = 0
   const dcap = await S(page, () => { const pd = window.__pd; return { st: pd.state, rm: +pd.G.rm.toFixed(4), at: pd.atCap() }; });
   ok('desktop: capped HUD stays in play at 100x', dcap.st === 'play' && dcap.rm === 100 && dcap.at, dcap);
 
-  await S(page, () => { const pd = window.__pd; pd.G.t = 59.2; pd.G.nextCalm = 60; });
+  await S(page, () => { const pd = window.__pd; pd.setBoardTime(Math.ceil(pd.wtNow() / 60) * 60 - 1.2); });
   let zs = false; for (let i = 0; i < 90 && !zs; i++) { await page.waitForTimeout(150); zs = await S(page, () => window.__pd.G.calmPh === 'on' && window.__pd.G.calmT < 4.6); }
   await page.screenshot({ path: path.join(shots, 'pick-5-safe-zone-desktop.png') });
   ok('desktop: safe zone reached and rendered', zs);

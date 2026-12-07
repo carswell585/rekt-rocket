@@ -72,11 +72,11 @@ const hashCanvas = (c) => { const d = c.getContext('2d').getImageData(0, 0, c.wi
     const R = window.RektCards, c = R.build(st, 4242, R.buildPath([3150, 3160, 3170, 3188], [0, 10, 18, 24])); R.renderCanvas(c, 1); CanvasRenderingContext2D.prototype.fillText = ft;
     return { strs, title: c.title, id: c.id };
   }, stats);
-  const want = ['OPEN', 'CLOSE', '$3,150.25', '$3,188.40', 'FINAL LEVERAGE', '24.0x', 'WAGER', '250 pts', 'RETURN', '600 pts', 'NET', '+350.0 pts', 'PEAK LEV', '31.0x', 'SURVIVED', '1:34', 'GREENS', '52', 'BEST STREAK', '14', 'REDS HIT', 'TRAPS DODGED', 'TRAPS HIT', 'RUGS DODGED', '3x BOOSTS', '10x BOOSTS', '100x BOOSTS', 'BULL RUNS', 'LIVES LEFT', '2 / 3', 'MAX SPEED', '1.3x', 'BALANCE', '1,350', 'RESULT', 'CASHED OUT', 'PILOT A1B2C3', 'ETH', draw.title, draw.id];
+  const want = ['OPEN', 'CLOSE', '$3,150.25', '$3,188.40', 'FINAL LEVERAGE', '24.0x', 'WAGER', '250 FUEL', 'RETURN', '600 FUEL', 'NET', '+350.0 FUEL', 'PEAK LEV', '31.0x', 'SURVIVED', '1:34', 'GREENS', '52', 'BEST STREAK', '14', 'REDS HIT', 'TRAPS DODGED', 'TRAPS HIT', 'RUGS DODGED', '3x BOOSTS', '10x BOOSTS', '100x BOOSTS', 'BULL RUNS', 'LIVES LEFT', '2 / 3', 'MAX SPEED', '1.3x', 'BALANCE', '1,350', 'RESULT', 'CASHED OUT', 'PILOT A1B2C3', 'ETH', draw.title, draw.id];
   const missing = want.filter(w => !draw.strs.includes(w));
   ok('all stats (open, close, wager, leverage, return, net, + 16 more) are drawn on the card', missing.length === 0, { missing });
   ok('% change drawn with direction arrow and live tag', draw.strs.some(s => /^\u25b2 \+1\.2\d%$/.test(s)) && draw.strs.some(s => /LIVE/.test(s)), draw.strs.filter(s => /%|LIVE/.test(s)));
-  ok('date/time stamp and points-only disclaimer drawn', draw.strs.some(s => /\d{1,2}:\d\d/.test(s)) && draw.strs.some(s => /NO REAL MONEY/.test(s)));
+  ok('date/time stamp and REKT FUEL disclaimer drawn', draw.strs.some(s => /\d{1,2}:\d\d/.test(s)) && draw.strs.some(s => /NO CASH VALUE/.test(s)));
 
   // ───────── 4. determinism + uniqueness ─────────
   const uni = await S(page, () => {
@@ -179,7 +179,7 @@ const hashCanvas = (c) => { const d = c.getContext('2d').getImageData(0, 0, c.wi
     return { type: blob.type, size: blob.size, w: bm.width, h: bm.height, magic: Array.from(hdr).join(), file: R.fileName(c), text: R.shareText(c) };
   });
   ok('PNG export renders a real 640x960 PNG', png.type === 'image/png' && png.w === 640 && png.h === 960 && png.size > 20000 && png.magic === '137,80,78,71', png);
-  ok('share text includes the game URL and "points only"', /rekt-rocket/.test(png.text) && /points only/i.test(png.text), png.text);
+  ok('share text includes the game URL and "no cash value"', /rekt-rocket/.test(png.text) && /no cash value/i.test(png.text), png.text);
   await roundWith(page, { rm: 3.3, peak: 4 }); await S(page, () => window.__pd.packSkip()); await page.waitForTimeout(500);
   { const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 8000 }).catch(() => null), (async () => { const b = await S(page, () => window.__pd.OL.share); await click(page, b.x + b.w / 2, b.y + b.h / 2); })()]);
     ok('SHARE falls back to downloading the PNG when Web Share is unavailable', !!dl && /\.png$/.test(dl.suggestedFilename()), dl && dl.suggestedFilename()); }

@@ -43,7 +43,7 @@ module.exports = `function makeAct(mode, cashAt, aware) {
         if (dx < pd.CW * 0.55) s -= 2800 * (0.35 + 0.65 * (w.t / Math.max(0.2, w.dur)));
       }
       if (G.rugWarn > 0) {
-        const g0 = G.rugGap * pd.CW, gw = (G.t > 90 ? 1 : 2) * pd.CW;
+        const g0 = G.rugGap * pd.CW, gw = 2 * pd.CW;
         if (x >= g0 && x <= g0 + gw) s += 800;
       }
       if (s > bestS) { bestS = s; bestX = x; }
