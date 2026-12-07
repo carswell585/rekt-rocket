@@ -1,6 +1,6 @@
-# PUMP & DODGE
+# Rekt Rocket
 
-A 60–180 second portrait arcade game for [play.fun](https://play.fun). You fly a small rocket through falling market candles.
+A 60–180 second portrait arcade game for [play.fun](https://play.fun). You fly a small rocket through falling market candles in **Rekt Rocket**.
 Wager part of your **daily 1,000-point bankroll**, catch **green candles** (multiplier up), dodge **red dumps** (multiplier down), survive the **RUG PULL**, and finish the day with the biggest balance.
 
 **Points only.** No real money, no purchases, no tokens, no deposits or withdrawals. Not financial advice, not an investment.
@@ -103,11 +103,11 @@ Tighten after watching real data. A 100x run with all three lives is rare, so **
 Balance lives in a checksummed localStorage blob. A hand-edited blob fails the check and the player gets a practice-only day. This is basic anti-tamper only: client-side JS can always be cheated (clear storage for a fresh 1,000, call functions in the console). The real guard is play.fun's server-side limits above plus its per-day point dedupe.
 
 ### Setup steps
-1. Host the game (GitHub Pages: `https://<user>.github.io/<repo>/`).
+1. Host the game (GitHub Pages: `https://carswell585.github.io/rekt-rocket/`).
 2. On play.fun, create the game with that URL (portrait, platform `web`) and the limits above.
 3. Put your **public creator API key** in `<meta name="x-ogp-key">` in `index.html` (or `PLAYFUN_API_KEY` in `config.js`). Never a secret key.
 4. Put the **Game UUID** in `PLAYFUN_GAME_ID` in `config.js` (or rely on `?gameId=` in the iframe URL).
-5. Push; wait 1–3 min for Pages; `curl -s <pages-url> | grep LEV-CANDLES-v1`.
+5. Push; wait 1–3 min for Pages; `curl -sL https://carswell585.github.io/rekt-rocket/ | grep REKT-ROCKET-v1`.
 
 The game pauses on the SDK's `GamePause`/`GameResume` events. If the SDK fails to load, the game stays fully playable.
 

@@ -59,7 +59,9 @@ const freezeNoon = async (page) => page.evaluate(() => {
   ok('new player starts with 1000 points', st.bal === 1000, st);
   ok('anonymous local id used without SDK', /^anon-/.test(st.id), st.id);
   ok('time-to-reset is within a day', st.reset > 0 && st.reset <= 86400000, st.reset);
+  ok('document title is Rekt Rocket', (await page.title()).includes('Rekt Rocket'), await page.title());
   await page.screenshot({ path: path.join(shots, 'wager-1-title.png') });
+  await page.screenshot({ path: path.join(shots, 'rekt-title-phone.png') });
   await clickLogical(page, 180, 400); await page.waitForTimeout(250);
   ok('tapping CHOOSE MARKET opens the coin select screen', (await S(page, () => window.__pd.state)) === 'coin');
   ok('last coin is preselected (BTC by default)', (await S(page, () => window.__pd.FEED.coin)) === 'BTC');
@@ -505,6 +507,14 @@ const freezeNoon = async (page) => page.evaluate(() => {
   ok('idle player loses (dies below 1.00x)', idle.st === 'over' && idle.rm < 1, idle);
   ok('weak dodge bot is around break-even or below', dodger.rm <= 2.5 && dodger.rm < Math.max(fullA.rm, fullB.rm, 5), dodger);
   ok('a skilled bot can win big (well above 1x)', full.rm >= 5 || full.reason === 'max' || (full.bal || 0) >= 1500, full);
+
+  // Dedicated Rekt Rocket gameplay shot (clean phone round, not a frozen pose).
+  ({ ctx, page } = await mk(browser, { tag: 'rekt-play', vp: { width: 393, height: 852 }, mobile: true }));
+  await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload(); await page.waitForTimeout(500); await freezeNoon(page);
+  await page.evaluate(() => { window.__pd.enterBet(); window.__pd.setStake(100); window.__pd.startRound(); });
+  await page.waitForTimeout(2400);
+  await page.screenshot({ path: path.join(shots, 'rekt-play-phone.png') });
+  await ctx.close();
 
   const failed = checks.filter(c => !c.pass);
   const report = { checks, failed: failed.length, errors, lay, bots: { idle, dodger, full } };

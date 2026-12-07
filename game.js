@@ -1,13 +1,14 @@
-/* PUMP & DODGE — a tiny, original arcade game. No assets, no build step.
+/* REKT ROCKET — a tiny, original arcade game. No assets, no build step.
    Everything (art, sound) is generated in code. */
 (() => {
 'use strict';
-const CFG = window.PUMPDODGE_CONFIG || {};
+const CFG = window.REKTROCKET_CONFIG || window.PUMPDODGE_CONFIG || {};
 const W = 360, H = 640;           // logical portrait resolution
 const COLS = 6, CW = W / COLS;
 const PY = 548, PR = 17;          // player y and hitbox radius (rocket is ~20% bigger than the old 15px coin; hitbox is the body, not the flame)
 const GREEN = '#19f0a0', RED = '#ff3b5c', GOLD = '#ffd24a', CYAN = '#5be7ff';
 const TIME_LIMIT = 180;   // seconds: "market close" — hard cap so every session is 1–3 minutes
+// localStorage keys keep the original pumpdodge_* names so existing bankrolls, mute, pid, and coin picks still load.
 const LS_BEST = 'pumpdodge_bestmult_v1';
 // Wager rules (points only — no real money, nothing is bought or sold)
 const START_BANK = 1000;          // daily bankroll per player, resets 00:00 UTC
@@ -34,7 +35,8 @@ const WAGER_MARKER = 'WAGER-BANK-v1';
 const LIVE_MARKER = 'LIVE-TICKER-CB-v1';
 const PRO_MARKER = 'PRO-CANDLES-v1';
 const LIFE_MARKER = 'LIFE-ROCKET-v1';
-const LEV_MARKER = 'LEV-CANDLES-v1';   // Pages deploy marker — also in index.html
+const LEV_MARKER = 'LEV-CANDLES-v1';
+const REKT_MARKER = 'REKT-ROCKET-v1';   // Pages deploy marker — also in index.html
 const C_UP = '#26a69a', C_DN = '#ef5350', C_WHALE = '#e8b923', C_DIA = '#26c6da';  // TradingView-style candle colors
 const COIN_ORDER = ['BTC', 'ETH', 'SOL'];
 const COINS = {
@@ -978,27 +980,26 @@ function drawCand(c) {
   }
 }
 
-function drawPlayer() {
-  if (G.invuln > 0 && Math.floor(time * 20) % 2 === 0 && !G.shield) return;
-  const x = G.px, y = PY; ctx.save(); ctx.translate(x, y); ctx.rotate(clamp(G.vx * 0.0007, -0.35, 0.35));
-  const bull = G.bull > 0;
-  const flicker = 0.72 + Math.random() * 0.28 + 0.12 * Math.sin(time * 32);
-  const fl = (bull ? 24 : 15) * flicker, fw = bull ? 9 : 6.5;
-  // exhaust — flickers harder in a bull run; not part of the hitbox
-  ctx.fillStyle = bull ? GREEN : '#ff6a1a';
-  ctx.beginPath(); ctx.moveTo(-fw, 13); ctx.lineTo(0, 13 + fl); ctx.lineTo(fw, 13); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = bull ? '#deffef' : '#fff4b8';
-  ctx.beginPath(); ctx.moveTo(-fw * 0.45, 13); ctx.lineTo(0, 13 + fl * 0.58); ctx.lineTo(fw * 0.45, 13); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = bull ? 'rgba(25,240,160,0.55)' : 'rgba(255,90,20,0.55)';
-  ctx.beginPath(); ctx.moveTo(-2.4, 13); ctx.lineTo(Math.sin(time * 42) * 2.2, 13 + fl * 0.88); ctx.lineTo(2.4, 13); ctx.closePath(); ctx.fill();
-  // fins
+function drawRocketAt(x, y, s, opt) {
+  opt = opt || {};
+  const bull = !!opt.bull, tilt = opt.tilt || 0;
+  ctx.save(); ctx.translate(x, y); ctx.rotate(tilt); ctx.scale(s, s);
+  if (opt.exhaust !== false) {
+    const flicker = 0.72 + Math.random() * 0.28 + 0.12 * Math.sin(time * 32);
+    const fl = (bull ? 24 : 15) * flicker, fw = bull ? 9 : 6.5;
+    ctx.fillStyle = bull ? GREEN : '#ff6a1a';
+    ctx.beginPath(); ctx.moveTo(-fw, 13); ctx.lineTo(0, 13 + fl); ctx.lineTo(fw, 13); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = bull ? '#deffef' : '#fff4b8';
+    ctx.beginPath(); ctx.moveTo(-fw * 0.45, 13); ctx.lineTo(0, 13 + fl * 0.58); ctx.lineTo(fw * 0.45, 13); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = bull ? 'rgba(25,240,160,0.55)' : 'rgba(255,90,20,0.55)';
+    ctx.beginPath(); ctx.moveTo(-2.4, 13); ctx.lineTo(Math.sin(time * 42) * 2.2, 13 + fl * 0.88); ctx.lineTo(2.4, 13); ctx.closePath(); ctx.fill();
+  }
   ctx.fillStyle = '#d24b32';
   ctx.beginPath(); ctx.moveTo(-8, 5); ctx.lineTo(-16, 16); ctx.lineTo(-7, 13); ctx.closePath(); ctx.fill();
   ctx.beginPath(); ctx.moveTo(8, 5); ctx.lineTo(16, 16); ctx.lineTo(7, 13); ctx.closePath(); ctx.fill();
   ctx.fillStyle = '#8a2a1c';
   ctx.beginPath(); ctx.moveTo(-8, 7); ctx.lineTo(-13.5, 14.5); ctx.lineTo(-7.4, 12.5); ctx.closePath(); ctx.fill();
   ctx.beginPath(); ctx.moveTo(8, 7); ctx.lineTo(13.5, 14.5); ctx.lineTo(7.4, 12.5); ctx.closePath(); ctx.fill();
-  // body (~20% taller than the old 30px coin; width 20)
   const bw = 20, top = -11, bot = 14;
   const g = ctx.createLinearGradient(-bw / 2, 0, bw / 2, 0);
   g.addColorStop(0, '#8b95ad'); g.addColorStop(0.32, '#f6f8ff'); g.addColorStop(0.7, '#cfd6ea'); g.addColorStop(1, '#5c657c');
@@ -1006,7 +1007,6 @@ function drawPlayer() {
   ctx.strokeStyle = '#3a4256'; ctx.lineWidth = 1.3; rr(-bw / 2, top, bw, bot - top, 6); ctx.stroke();
   ctx.fillStyle = bull ? 'rgba(25,240,160,0.55)' : 'rgba(70,110,200,0.4)';
   ctx.fillRect(-2.2, top + 7, 4.4, bot - top - 12);
-  // nose cone
   ctx.fillStyle = '#e14b4b';
   ctx.beginPath();
   ctx.moveTo(-bw / 2 + 1.2, top + 2);
@@ -1016,16 +1016,19 @@ function drawPlayer() {
   ctx.strokeStyle = '#8e1f1f'; ctx.lineWidth = 1; ctx.stroke();
   ctx.fillStyle = '#ff8f86';
   ctx.beginPath(); ctx.moveTo(-3, top - 2); ctx.lineTo(0, top - 13); ctx.lineTo(1.6, top - 2); ctx.closePath(); ctx.fill();
-  // window
   ctx.fillStyle = '#102838'; ctx.beginPath(); ctx.arc(0, -1.5, 5.4, 0, 6.283); ctx.fill();
   ctx.fillStyle = bull ? '#9fffe0' : '#7fe8ff'; ctx.beginPath(); ctx.arc(0, -1.5, 4.3, 0, 6.283); ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.beginPath(); ctx.arc(-1.6, -2.9, 1.5, 0, 6.283); ctx.fill();
   ctx.strokeStyle = '#e8eefc'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(0, -1.5, 5.4, 0, 6.283); ctx.stroke();
-  if (G.shield) {
+  if (opt.shield) {
     ctx.strokeStyle = CYAN; ctx.lineWidth = 2.5; ctx.globalAlpha = 0.7 + Math.sin(time * 10) * 0.3;
     ctx.beginPath(); ctx.arc(0, 0, PR + 7, 0, 6.283); ctx.stroke(); ctx.globalAlpha = 1;
   }
   ctx.restore();
+}
+function drawPlayer() {
+  if (G.invuln > 0 && Math.floor(time * 20) % 2 === 0 && !G.shield) return;
+  drawRocketAt(G.px, PY, 1, { tilt: clamp(G.vx * 0.0007, -0.35, 0.35), bull: G.bull > 0, shield: G.shield });
 }
 function heart(x, y, s, on) {
   ctx.save(); ctx.translate(x, y); ctx.scale(s, s); ctx.beginPath(); ctx.moveTo(0, 4); ctx.bezierCurveTo(-10, -3, -6, -11, 0, -6); ctx.bezierCurveTo(6, -11, 10, -3, 0, 4);
@@ -1234,9 +1237,35 @@ function drawCoinSelect() {
   drawTicker(620);
 }
 
+function drawWordmark(cx, yRekt, s) {
+  s = s || 1;
+  drawRocketAt(cx, yRekt - 92 * s, 1.55 * s, { tilt: Math.sin(time * 1.5) * 0.1, exhaust: true });
+  ctx.save();
+  ctx.font = '800 ' + Math.round(58 * s) + 'px system-ui,-apple-system,"Segoe UI",sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round';
+  ctx.shadowColor = 'rgba(255,59,92,0.9)'; ctx.shadowBlur = 24 * s;
+  ctx.lineWidth = Math.max(3.5, 8 * s); ctx.strokeStyle = GOLD; ctx.strokeText('REKT', cx, yRekt);
+  ctx.shadowBlur = 0; ctx.fillStyle = '#ff3b5c'; ctx.fillText('REKT', cx, yRekt);
+  const barW = 108 * s;
+  ctx.fillStyle = GOLD; rr(cx - barW / 2, yRekt + 9 * s, barW, 2.6 * s, 1.4 * s); ctx.fill();
+  const letters = 'ROCKET', size = 32 * s, track = 6.5 * s;
+  ctx.font = '800 ' + Math.round(size) + 'px system-ui,-apple-system,"Segoe UI",sans-serif';
+  const widths = []; let total = 0;
+  for (const ch of letters) { const w = ctx.measureText(ch).width; widths.push(w); total += w; }
+  total += track * (letters.length - 1);
+  let x = cx - total / 2;
+  ctx.lineWidth = Math.max(2, size / 6); ctx.strokeStyle = 'rgba(4,6,14,0.85)'; ctx.fillStyle = '#fff8e7';
+  for (let i = 0; i < letters.length; i++) {
+    const mid = x + widths[i] / 2;
+    ctx.strokeText(letters[i], mid, yRekt + 50 * s);
+    ctx.fillText(letters[i], mid, yRekt + 50 * s);
+    x += widths[i] + track;
+  }
+  ctx.restore();
+}
 function drawTitle() {
-  text('PUMP', W / 2, 168, 64, GREEN); text('& DODGE', W / 2, 226, 46, '#fff');
-  text("Catch green. Dodge red. Don't get rugged.", W / 2, 258, 14, '#9fb3e8', 'center', 600, false);
+  drawWordmark(W / 2, 186, 1);
+  text("Catch green. Dodge red. Don't get rekt.", W / 2, 268, 14, '#9fb3e8', 'center', 600, false);
   drawTicker(300);
   const pulse = 1 + Math.sin(time * 4) * 0.05;
   ctx.save(); ctx.translate(W / 2, 400); ctx.scale(pulse, pulse); ctx.fillStyle = 'rgba(25,240,160,0.15)'; rr(-110, -28, 220, 56, 28); ctx.fill();
@@ -1252,6 +1281,7 @@ function drawOver() {
   const k = clamp(overT / 0.35, 0, 1); ctx.fillStyle = 'rgba(4,6,14,' + (0.8 * k) + ')'; ctx.fillRect(0, 0, W, H);
   ctx.save(); ctx.globalAlpha = k; ctx.translate(0, (1 - k) * 30);
   const T = { dead: ['RUGGED', RED, 54], closed: ['MARKET CLOSED', GOLD, 40], cash: ['CASHED OUT', GREEN, 46], max: ['MAX PAYOUT!', GOLD, 44] }[G.reason] || ['ROUND OVER', '#fff', 40];
+  text('REKT ROCKET', W / 2, 36, 11, GOLD, 'center', 800, false);
   text(T[0], W / 2, 96, T[2], T[1]);
   const mc = G.final >= 1 ? GREEN : G.final >= 0.5 ? GOLD : RED;
   text(G.final.toFixed(2) + 'x', W / 2, 168, 62, mc);
