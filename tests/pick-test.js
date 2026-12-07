@@ -51,6 +51,7 @@ const clearTxt = async (page) => { await S(page, () => { window.__txt.length = 0
   await fresh(page, url);
   ok('LEVERAGE-CALL-v1 marker is exported and in index.html', (await S(page, () => window.__pd.PICK_MARKER)) === 'LEVERAGE-CALL-v1' && (await S(page, () => fetch('index.html').then(r => r.text()))).includes('LEVERAGE-CALL-v1'));
   ok('CALL-WIN-LOSE-v1 marker is in index.html', (await S(page, () => fetch('index.html').then(r => r.text()))).includes('CALL-WIN-LOSE-v1'));
+  ok('CAP-HOLD-v1 marker is exported and in index.html', (await S(page, () => window.__pd.CAP_HOLD_MARKER)) === 'CAP-HOLD-v1' && (await S(page, () => fetch('index.html').then(r => r.text()))).includes('CAP-HOLD-v1'));
   const U = await S(page, () => ({ u: window.__pd.LEV_UNIT, g: window.__pd.GREEN_UNIT, green: window.__pd.consts.M_GREEN, boost3: window.__pd.levGain(3), boost10: window.__pd.levGain(10), boost100: window.__pd.levGain(100) }));
   ok('LEV_UNIT stays 1; GREEN_UNIT is 0.1x per normal green; boosts are a full +3 / +10 / +100, not 3 × 0.1', U.u === 1 && U.g === 0.1 && U.green === 0.1 && U.boost3 === 3 && U.boost10 === 10 && U.boost100 === 100, U);
 
@@ -73,8 +74,10 @@ const clearTxt = async (page) => { await S(page, () => { window.__txt.length = 0
   await S(page, () => window.__pd.confirmCoin()); await page.waitForTimeout(350);
   ok('flow: coin select → LONG/SHORT pick screen', (await S(page, () => window.__pd.state)) === 'pick');
   await page.screenshot({ path: path.join(shots, 'pick-1-phone.png') });
+  await page.screenshot({ path: path.join(shots, 'cap-hold-1-pick-reminder-phone.png') });
   let t = await txt(page);
   ok('pick screen shows the two-step math and the −100% cap', t.some(s => /LEVERAGE × % MOVE/.test(s[0])) && t.some(s => /LEVERAGED %\s+×\s+WAGER\s+=\s+POINTS/.test(s[0])) && t.some(s => /capped at −100%/.test(s[0])), t.filter(s => /LEVERAGE|WRONG/.test(s[0])));
+  ok('pick screen reminds: long or short, the rocket always wants green candles', t.some(s => /LONG OR SHORT, THE ROCKET ALWAYS/.test(s[0])) && t.some(s => /WANTS GREEN CANDLES/.test(s[0])) && t.some(s => /Greens build leverage; your call decides if that leverage wins or loses/.test(s[0])), t.filter(s => /ROCKET|GREEN CANDLES|Greens build/.test(s[0])));
   await page.keyboard.press('Enter'); await page.waitForTimeout(150);
   ok('Enter alone does not skip the call (a choice is required)', (await S(page, () => window.__pd.state)) === 'pick');
   await page.keyboard.press('s'); await page.waitForTimeout(250);
@@ -124,6 +127,8 @@ const clearTxt = async (page) => { await S(page, () => { window.__txt.length = 0
   // HUD: compact strip, live price green above the open / red below it, call status WINNING / LOSING, projected two-step P&L, LEV
   await mockSeries(page, 46000);
   await S(page, () => { const pd = window.__pd; pd.enterCoin(); pd.confirmCoin(); pd.setPick('long'); pd.setStake(100); pd.startRound(); pd.G.invuln = 1e9; pd.G.liqCD = 1e9; pd.G.nextCalm = 1e9; });
+  const startBan = await S(page, () => window.__pd.G.banner);
+  ok('round-start banner reminds that the rocket always wants green candles', /GREEN CANDLES/.test(startBan), startBan);
   await page.waitForTimeout(700);
   await S(page, () => { const pd = window.__pd; pd.feedApplyPrice(pd.G.open.p + 23, Date.now()); pd.G.rm = 37; });
   await clearTxt(page); t = await txt(page);
@@ -140,6 +145,14 @@ const clearTxt = async (page) => { await S(page, () => { window.__txt.length = 0
   ok('LONG below open: chip "✘ LOSING" in red, price red, "▼ BELOW OPEN −0.067%"', has(/^▲ LONG ✘ LOSING$/, '#ff3b5c') && has(/^\$45,969\.00$/, '#ff3b5c') && has(/^▼ BELOW OPEN −0\.067%$/, '#ff3b5c'), t.filter(s => /OPEN|LONG|WINN|LOS|\$/.test(s[0])));
   ok('losing: negative leveraged % in red (37.0x × −0.067% = −2.49%) and P&L −2.49 pts', has(/^37\.0x × −0\.067% = −2\.49%$/, '#ff3b5c') && has(/^P&L −2\.49 pts$/, '#ff3b5c'), t.filter(s => /P&L|×/.test(s[0])));
   await page.screenshot({ path: path.join(shots, 'lev-4-hud-losing-phone.png') });
+  // life cap pins leverage; play continues with a CAPPED badge
+  await S(page, () => { const pd = window.__pd, G = pd.G; G.lives = 3; G.rm = 99.5; G.hitCap = false; pd.addMult(1, 180, 200, '#fff', 'T'); pd.addMult(5, 180, 200, '#fff', 'T'); });
+  await clearTxt(page); t = await txt(page);
+  const capHud = await S(page, () => { const pd = window.__pd, G = pd.G; return { st: pd.state, rm: +G.rm.toFixed(4), hitCap: !!G.hitCap, at: pd.atCap() }; });
+  ok('at the 100x cap: play continues, leverage is pinned, further greens cannot raise it', capHud.st === 'play' && capHud.rm === 100 && capHud.hitCap && capHud.at, capHud);
+  ok('capped HUD shows MAX LEV / CAPPED badge and the cash-out-when-winning hint', t.some(s => /CAPPED · MAX 100x LEV/.test(s[0])) && t.some(s => /CAPPED · cash out when your call is winning/.test(s[0])), t.filter(s => /CAPPED|MAX |LEV/.test(s[0])));
+  await page.screenshot({ path: path.join(shots, 'cap-hold-2-capped-hud-phone.png') });
+
   await S(page, () => window.__pd.endRound('cash')); await skipPack(page);
   await S(page, () => { const pd = window.__pd; pd.enterCoin(); pd.confirmCoin(); pd.setPick('short'); pd.setStake(100); pd.startRound(); pd.G.invuln = 1e9; pd.G.liqCD = 1e9; pd.G.nextCalm = 1e9; pd.G.rm = 10; });
   await page.waitForTimeout(500);
@@ -313,12 +326,22 @@ const clearTxt = async (page) => { await S(page, () => { window.__txt.length = 0
   await page.waitForTimeout(250); await S(page, () => window.__pd.confirmCoin()); await page.waitForTimeout(350);
   ok('desktop: pick screen renders', (await S(page, () => window.__pd.state)) === 'pick');
   await page.screenshot({ path: path.join(shots, 'pick-1-desktop.png') });
+  await page.screenshot({ path: path.join(shots, 'cap-hold-1-pick-reminder-desktop.png') });
+  const dt = await txt(page);
+  ok('desktop pick screen shows the green-candle reminder', dt.some(s => /WANTS GREEN CANDLES/.test(s[0])) && dt.some(s => /Greens build leverage/.test(s[0])), dt.filter(s => /ROCKET|GREEN CANDLES|Greens build/.test(s[0])));
+
   await page.keyboard.press('l'); await page.waitForTimeout(250);
   await S(page, () => { const pd = window.__pd; pd.setStake(100); pd.startRound(); pd.G.invuln = 1e9; pd.G.liqCD = 1e9; pd.G.nextCalm = 1e9; });
   await page.waitForTimeout(800);
   await S(page, () => { const pd = window.__pd; pd.feedApplyPrice(pd.G.open.p + 3.4, Date.now() + 10); pd.G.rm = 31; });
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(shots, 'pick-3-hud-winning-desktop.png') });
+  await S(page, () => { const pd = window.__pd, G = pd.G; G.lives = 3; G.rm = 99.5; G.hitCap = false; pd.addMult(1, 180, 200, '#fff', 'T'); });
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: path.join(shots, 'cap-hold-2-capped-hud-desktop.png') });
+  const dcap = await S(page, () => { const pd = window.__pd; return { st: pd.state, rm: +pd.G.rm.toFixed(4), at: pd.atCap() }; });
+  ok('desktop: capped HUD stays in play at 100x', dcap.st === 'play' && dcap.rm === 100 && dcap.at, dcap);
+
   await S(page, () => { const pd = window.__pd; pd.G.t = 59.2; pd.G.nextCalm = 60; });
   let zs = false; for (let i = 0; i < 90 && !zs; i++) { await page.waitForTimeout(150); zs = await S(page, () => window.__pd.G.calmPh === 'on' && window.__pd.G.calmT < 4.6); }
   await page.screenshot({ path: path.join(shots, 'pick-5-safe-zone-desktop.png') });

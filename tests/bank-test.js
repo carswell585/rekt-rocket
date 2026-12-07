@@ -167,17 +167,22 @@ const freezeNoon = async (page) => page.evaluate(() => {
   const runToCap = async (lives, startRm, expectCap) => {
     await prime(page); await S(page, () => window.__pd.enterBet()); await page.evaluate(() => window.__pd.setStake(100)); await page.evaluate(() => window.__pd.startRound());
     return page.evaluate(({ lives, startRm }) => {
-      const G = window.__pd.G; G.lives = lives; G.rm = startRm; window.__pd.feedApplyPrice(G.open.p * 1.001, Date.now() + 5); window.__pd.addMult(1, 100, 100, '#fff', 'T');
-      return { st: window.__pd.state, reason: G.reason, final: G.final, payout: G.payout, lives: G.lives, cap: window.__pd.lifeCap(lives) };
+      const G = window.__pd.G, pd = window.__pd; G.lives = lives; G.rm = startRm;
+      pd.feedApplyPrice(G.open.p * 1.001, Date.now() + 5); pd.addMult(1, 100, 100, '#fff', 'T');
+      const first = { st: pd.state, reason: G.reason, rm: +G.rm.toFixed(4), hitCap: !!G.hitCap, cap: pd.lifeCap(lives), payout: G.payout, at: pd.atCap() };
+      pd.addMult(5, 100, 100, '#fff', 'T');
+      return Object.assign(first, { rmAfter: +G.rm.toFixed(4), stillPlay: pd.state === 'play' });
     }, { lives, startRm });
   };
   st = await runToCap(3, 99.5, 100);
-  ok('3 lives: leverage caps at 100x and auto-cashes out (100x × +0.1% = +10%)', st.st === 'over' && st.reason === 'max' && st.final === 100 && st.payout === 110 && st.cap === 100, st);
+  ok('3 lives: leverage pins at 100x and play continues (no auto cash-out)', st.st === 'play' && st.hitCap && st.at && st.rm === 100 && st.rmAfter === 100 && st.stillPlay && !st.reason && st.cap === 100, st);
+  const cashed = await page.evaluate(() => { window.__pd.cashOut(); const G = window.__pd.G; return { st: window.__pd.state, reason: G.reason, payout: G.payout, final: G.final, hitCap: !!G.hitCap }; });
+  ok('cashing out at the 100x cap: 100x × +0.1% = +10% → payout 110', cashed.reason === 'cash' && cashed.final === 100 && cashed.payout === 110 && cashed.hitCap, cashed);
   ok('100x payout credited', Math.abs((await S(page, () => window.__pd.bank.bal)) - (b3 - 100 + 110)) < 0.011);
   st = await runToCap(2, 49.5, 50);
-  ok('2 lives: leverage caps at 50x and auto-cashes out', st.st === 'over' && st.reason === 'max' && st.final === 50 && st.payout === 105, st);
+  ok('2 lives: leverage pins at 50x and play continues', st.st === 'play' && st.hitCap && st.rm === 50 && st.rmAfter === 50 && st.stillPlay && st.cap === 50, st);
   st = await runToCap(1, 9.5, 10);
-  ok('1 life: leverage caps at 10x and auto-cashes out', st.st === 'over' && st.reason === 'max' && st.final === 10 && st.payout === 101, st);
+  ok('1 life: leverage pins at 10x and play continues', st.st === 'play' && st.hitCap && st.rm === 10 && st.rmAfter === 10 && st.stillPlay && st.cap === 10, st);
 
   // red penalty: max(5 units, 35% of current leverage), plus a heart
   await S(page, () => window.__pd.enterBet()); await page.evaluate(() => window.__pd.startRound());
@@ -314,15 +319,17 @@ const freezeNoon = async (page) => page.evaluate(() => {
   });
   ok('collecting a 3x boost at 2.00x lands at 5.00x (cap not hit)', Math.abs(got3.rm - 5) < 0.02 && got3.st === 'play', got3);
 
-  // 100x leverage can auto-cash at the 100 cap
+  // 100x boost at 80x pins at the 100 cap; play continues
   const capHit = await page.evaluate(() => {
     const pd = window.__pd, G = pd.G;
     G.rm = 80; G.lives = 3; G.streak = 0; G.bull = 0;
-    const d = pd.levGain(100); // 1.80 + 80*0.70 = 57.8 → clamp 100, auto cash
+    const d = pd.levGain(100); // 1.80 + 80*0.70 = 57.8 → clamp 100, pin, no auto cash
     pd.addMult(d, 100, 100, '#fff', '100x BOOST');
-    return { st: pd.state, reason: G.reason, final: G.final, d };
+    const mid = { st: pd.state, reason: G.reason, rm: +G.rm.toFixed(4), hitCap: !!G.hitCap, d, at: pd.atCap() };
+    pd.addMult(d, 100, 100, '#fff', '100x BOOST');
+    return Object.assign(mid, { rmAfter: +G.rm.toFixed(4), stillPlay: pd.state === 'play' });
   });
-  ok('100x leverage at 80x hits the 100x cap and auto-cashes out', capHit.st === 'over' && capHit.reason === 'max' && capHit.final === 100, capHit);
+  ok('100x leverage at 80x pins at the 100x cap and play continues', capHit.st === 'play' && capHit.hitCap && capHit.at && capHit.rm === 100 && capHit.rmAfter === 100 && capHit.stillPlay && !capHit.reason, capHit);
 
   await page.evaluate(() => { window.__pd.enterBet(); window.__pd.setStake(50); window.__pd.startRound(); });
   const trapHit = await page.evaluate(() => {

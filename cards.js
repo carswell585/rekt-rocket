@@ -49,7 +49,7 @@ function normStats(s) {
     reason: ['cash', 'dead', 'closed', 'max', 'liq'].includes(s.reason) ? s.reason : 'closed', src: s.src === 'live' ? 'live' : 'offline',
     open: s.open > 0 ? +s.open : null, close: s.close > 0 ? +s.close : null, pid: String(s.pid || '------').slice(0, 8),
     pick: s.pick === 'long' || s.pick === 'short' ? s.pick : null, pickRes: PICKRES.includes(s.pickRes) ? s.pickRes : null,
-    openTs: +s.openTs > 0 ? +s.openTs : null, closeTs: +s.closeTs > 0 ? +s.closeTs : null, levPct: isFinite(+s.levPct) && s.levPct !== null && s.levPct !== '' ? +s.levPct : null };
+    openTs: +s.openTs > 0 ? +s.openTs : null, closeTs: +s.closeTs > 0 ? +s.closeTs : null, hitCap: !!s.hitCap, levPct: isFinite(+s.levPct) && s.levPct !== null && s.levPct !== '' ? +s.levPct : null };
   for (const k of NUM_KEYS) o[k] = isFinite(+s[k]) ? +s[k] : 0;
   o.pricePct = (o.open != null && o.close != null) ? (o.close - o.open) / o.open * 100 : null;
   if (!o.maxSpeed) o.maxSpeed = 1;
@@ -63,7 +63,7 @@ const isRekt = (s) => s.reason === 'liq' || s.liq > 0 || (s.reason === 'dead' &&
 // rarity is judged on the leverage collected (0–100x; a typical round ends near 20–40x)
 // rarity is judged on the leverage collected (0–100x). A typical greens-only round ends near 1–4x; boosts are what push into rare+ territory.
 function rarityOf(s) {
-  if (s.reason === 'max' || s.lev100 > 0 || s.final >= 100) return 'mythic';
+  if (s.reason === 'max' || s.hitCap || s.lev100 > 0 || s.final >= 100) return 'mythic';
   if (s.final >= 25 || s.peak >= 50) return 'legendary';
   if (s.final >= 10 || s.peak >= 20 || s.lev10 >= 3) return 'epic';
   if (s.final >= 3 || s.peak >= 6 || s.lev10 >= 1 || s.bulls >= 1 || s.bestStreak >= 25) return 'rare';
@@ -71,7 +71,7 @@ function rarityOf(s) {
 }
 function badgesOf(s) {
   const b = [], rekt = isRekt(s);
-  if (s.reason === 'max') b.push(['100X CAP', '#ff5de6']);
+  if (s.reason === 'max' || s.hitCap || s.final >= 100) b.push(['100X CAP', '#ff5de6']);
   if (s.lev100 > 0) b.push(['100X HUNTER', '#ffd24a']);
   if (s.reason === 'liq' || s.liq > 0) b.push(['LIQUIDATED', '#ff3b5c']);
   else if (rekt) b.push(['REKT', '#ff3b5c']);
@@ -103,7 +103,7 @@ const TITLES = {
 };
 function themeOf(s) {
   if (isRekt(s)) return 'rekt';
-  if (s.reason === 'max' || s.lev100 > 0) return 'moon';
+  if (s.reason === 'max' || s.hitCap || s.lev100 > 0 || s.final >= 100) return 'moon';
   if (s.bulls > 0) return 'bull';
   if (s.lev3 + s.lev10 >= 2) return 'lev';
   if (s.dias > 0) return 'diamond';

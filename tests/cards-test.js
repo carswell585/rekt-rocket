@@ -105,6 +105,12 @@ const hashCanvas = (c) => { const d = c.getContext('2d').getImageData(0, 0, c.wi
   ok('rarity: Common below 3x; Rare 3x / a 10x boost / bull run', rar.common === 'common' && rar.rare1 === 'rare' && rar.rare2 === 'rare' && rar.rare3 === 'rare', rar);
   ok('rarity: Epic 10x or three 10x boosts; Legendary 25x (or 50x peak)', rar.epic1 === 'epic' && rar.epic2 === 'epic' && rar.leg1 === 'legendary' && rar.leg2 === 'legendary', rar);
   ok('rarity: 100x cap hit or a 100x grab is Mythic', rar.myCap === 'mythic' && rar.my100 === 'mythic', rar);
+  const held = await S(page, () => {
+    const R = window.RektCards, s = R.normStats({ coin: 'BTC', ts: 1, reason: 'cash', hitCap: true, final: 100, peak: 100, stake: 100, payout: 110, net: 10, lev3: 0, lev10: 0, lev100: 0, bulls: 0, bestStreak: 0 });
+    return { r: R.rarityOf(s), b: R.badgesOf(s), hit: s.hitCap };
+  });
+  ok('cashing out after hitting the cap still earns Mythic and the 100X CAP badge', held.r === 'mythic' && held.b.includes('100X CAP') && held.hit, held);
+
   ok('rarity: a busted round is still a card (REKT is common, a high-peak bust ranks up)', rar.rektLow === 'common' && ['epic', 'legendary'].includes(rar.rektHigh), rar);
   const real = await S(page, () => { const c = window.__pd.G.card; return { badges: c.badges, rekt: c.rekt, title: c.title }; });
   ok('badges and generated title exist on a real round card', real.badges.length >= 1 && real.title.length > 3, real);

@@ -5,8 +5,12 @@ module.exports = `function makeAct(mode, cashAt, aware) {
   return function (pd) {
     const G = pd.G;
     if (mode === 'idle') return { target: G.px };
-    if (cashAt && G.rm >= cashAt && G.t > 2 && (!aware || pd.pickLive().st === 'right' || G.t > 170)) return { cash: true, target: held != null ? held : G.px };
-    const typ = mode === 'typical', skill = mode === 'skilled', dodge = mode === 'dodger';
+    if (cashAt === 'cap') {
+      const cap = pd.lifeCap();
+      const winning = pd.pickLive().st === 'right';
+      if (G.rm >= cap - 1e-9 && G.t > 2 && (winning || G.t > 170)) return { cash: true, target: held != null ? held : G.px };
+    } else if (cashAt && G.rm >= cashAt && G.t > 2 && (!aware || pd.pickLive().st === 'right' || G.t > 170)) return { cash: true, target: held != null ? held : G.px };
+    const typ = mode === 'typical', skill = mode === 'skilled' || mode === 'capWait', dodge = mode === 'dodger';
     if (typ && held != null && G.t - lastThink < 0.18) return { target: held };
     let bestX = G.px, bestS = -1e9;
     const missedWarn = (w) => {

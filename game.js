@@ -28,6 +28,7 @@ const M_CLOSE = 0.15 * GREEN_UNIT, M_BULLSTART = 6 * GREEN_UNIT, M_BULL_PCT = 0,
 // 3x is a juicy bump, 10x a solid jump, 100x a huge leap — life caps still apply.
 // Long / short call, settled as leveraged % of the wager (points only).
 const PICK_MARKER = 'LEVERAGE-CALL-v1';
+const CAP_HOLD_MARKER = 'CAP-HOLD-v1';
 const CALM_EVERY = 60, CALM_DUR = 5.5, CALM_LIQ_LEAD = 1.4;   // SAFE ZONE every 60 s of play: ~5.5 s with no candles of any kind
 const LEV_ADD = { 3: BOOST[3], 10: BOOST[10], 100: BOOST[100] };              // boost candles: full +3 / +10 / +100, not 3×GREEN_UNIT
 const LEV_PCT = { 3: 0, 10: 0, 100: 0 };
@@ -563,7 +564,7 @@ function pickLive() {      // where the round stands right now vs the open price
 function newGame() {
   return { t: 0, score: 0, lives: 3, streak: 0, bestStreak: 0, shield: false, invuln: 0, bull: 0, bullNext: 25, bullCount: 0,
     cands: [], parts: [], texts: [], shake: 0, flash: 0, flashCol: '#fff', spawnT: 0.6, rugT: 17, rugWarn: 0, rugGap: 2, gapCol: 2,
-    px: W / 2, vx: 0, target: W / 2, hist: [100], histT: 0, rm: M_START, peakM: M_START, stake: 0, practice: false, reason: '', day: utcDay(), cashArm: 0, pick: null, pickRes: null, pct: null, cpct: null, levPct: 0, calmPh: 'none', calmT: 0, nextCalm: CALM_EVERY, calmN: 0, final: 1, payout: 0, net: 0, caught: 0, dodged: 0, rugs: 0, hitstop: 0, combo: 0, banner: '', bannerT: 0, rugPending: false, capFlash: 0, capUp: 0, crashT: 0, crashFrom: M_START, crashDur: 0, speedF: 1, maxSpeed: 1, redsHit: 0, trapsHit: 0, trapsDodged: 0, lg: { 3: 0, 10: 0, 100: 0 }, dias: 0, shieldSaves: 0, liqs: 0, path: { p: [], m: [] }, pathT: 0, open: null, closeInfo: null, card: null, pack: null, lev100: false, lev100Ok: Math.random() < LEV_P100, lev100At: LEV100_T0 + Math.random() * LEV100_TSPAN, trapCD: 0, cageUntil: 0, cageGaps: null, liqCD: 0, liqWarns: [], liqSeqT: 0, liqFast: false, liqKill: false, liqBits: [], liqCracks: [], exploded: false };
+    px: W / 2, vx: 0, target: W / 2, hist: [100], histT: 0, rm: M_START, peakM: M_START, stake: 0, practice: false, reason: '', day: utcDay(), cashArm: 0, hitCap: false, pick: null, pickRes: null, pct: null, cpct: null, levPct: 0, calmPh: 'none', calmT: 0, nextCalm: CALM_EVERY, calmN: 0, final: 1, payout: 0, net: 0, caught: 0, dodged: 0, rugs: 0, hitstop: 0, combo: 0, banner: '', bannerT: 0, rugPending: false, capFlash: 0, capUp: 0, crashT: 0, crashFrom: M_START, crashDur: 0, speedF: 1, maxSpeed: 1, redsHit: 0, trapsHit: 0, trapsDodged: 0, lg: { 3: 0, 10: 0, 100: 0 }, dias: 0, shieldSaves: 0, liqs: 0, path: { p: [], m: [] }, pathT: 0, open: null, closeInfo: null, card: null, pack: null, lev100: false, lev100Ok: Math.random() < LEV_P100, lev100At: LEV100_T0 + Math.random() * LEV100_TSPAN, trapCD: 0, cageUntil: 0, cageGaps: null, liqCD: 0, liqWarns: [], liqSeqT: 0, liqFast: false, liqKill: false, liqBits: [], liqCracks: [], exploded: false };
 }
 G = newGame();
 const level = () => Math.floor(G.t / 12);
@@ -674,7 +675,7 @@ function startRound() {
 }
 function startRun() {
   audioInit(); G = newGame(); state = 'play'; newBest = false; A.musicOn = true; A.nextT = 0;
-  G.px = G.target = W / 2; sfx.start(); banner('GO!', 0.8);
+  G.px = G.target = W / 2; sfx.start(); banner('GO!\nTHE ROCKET ALWAYS WANTS\nGREEN CANDLES', 2.4);
   G.pick = BET.pick === 'short' ? 'short' : 'long';
   { const pp = priceNow(); G.open = { p: pp, coin: FEED.coin, ts: Date.now() }; G.path.p.push(pp); G.path.m.push(G.rm); }
   if (PF.ogp) refreshDaily();
@@ -1139,7 +1140,7 @@ function simRound(ai, opts) {
     reason: G.reason, final: G.final, payout: G.payout, net: G.net, stake: G.stake, pick: G.pick, pickRes: G.pickRes, pct: G.pct, cpct: G.cpct, levPct: G.levPct, calms: G.calmN,
     t: +G.t.toFixed(2), lives: G.lives, peak: +G.peakM.toFixed(2), liq: G.reason === 'liq',
     bal: bank.bal, caught: G.caught, prevBal, rm: +G.final.toFixed(3),
-    win: G.payout > G.stake, loss: G.payout < G.stake, even: G.payout === G.stake
+    win: G.payout > G.stake, loss: G.payout < G.stake, even: G.payout === G.stake, hitCap: !!G.hitCap
   };
 }
 
@@ -1151,12 +1152,23 @@ function burst(x, y, col, n, spd = 160, life = 0.6, size = 3) {
 function floatText(txt, x, y, col = '#fff', size = 16) { G.texts.push({ txt, x, y, col, size, t: 0, life: 0.9 }); }
 function shake(v) { G.shake = Math.max(G.shake, v); }
 function flash(col, v) { G.flash = v; G.flashCol = col; }
+const atCap = () => !!(G && G.rm >= lifeCap() - 1e-9);
 function addMult(d, x, y, col, label) {
   if (state !== 'play') return;
-  const cap = lifeCap();
+  const cap = lifeCap(), was = G.rm;
+  if (d > 0 && was >= cap - 1e-9) {   // already pinned: greens and boosts can't push higher; play continues
+    G.rm = cap; G.peakM = Math.max(G.peakM, G.rm); G.hitCap = true;
+    floatText('MAX LEV', x, y, GOLD, 14);
+    return;
+  }
   G.rm = clamp(G.rm + d, 0, cap); G.peakM = Math.max(G.peakM, G.rm);
   floatText((label ? label + ' ' : '') + (d >= 0 ? '+' : '−') + fmtUnits(Math.abs(d)) + 'x', x, y, col || '#fff', label ? 14 : 16);
-  if (d > 0 && G.rm >= cap - 1e-9) endRound('max');
+  if (d > 0 && G.rm >= cap - 1e-9) {   // just reached the cap: pin it, do not auto cash out
+    G.hitCap = true; G.capFlash = 1.6;
+    banner('MAX LEV', 1.6);
+    floatText('CAPPED', x, y - 22, GOLD, 18);
+    sfx.best();
+  }
 }
 
 /* ───────────────────────── update ───────────────────────── */
@@ -1269,7 +1281,7 @@ function update(dt) {
   G.crashT = Math.max(0, (G.crashT || 0) - dt);
   if (G.open && !(G.open.p > 0) && G.t < 6) { const pp = priceNow(); if (pp) { G.open.p = pp; G.open.coin = FEED.coin; G.open.ts = Date.now(); G.open.late = true; if (G.path.p.length) G.path.p[0] = pp; } }   // feed came up just after launch
   updateCalm(dt);
-  if (G.bull <= 0 && G.calmPh !== 'on') G.rm = Math.max(0, G.rm - M_DRAIN * dt);      // slow time drain: sitting still slowly bleeds leverage (paused in a safe zone)
+  if (G.bull <= 0 && G.calmPh !== 'on' && !atCap()) G.rm = Math.max(0, G.rm - M_DRAIN * dt);      // slow time drain (paused in a safe zone, and pinned at the life cap)
   tickSpeedF(dt);
   if (G.speedF > G.maxSpeed) G.maxSpeed = G.speedF;
   G.pathT += dt; if (G.pathT >= 0.5) { G.pathT = 0; G.path.p.push(priceNow()); G.path.m.push(G.rm); }
@@ -1663,7 +1675,7 @@ function drawBet() {
     const pb = { x: 20, y: 380, w: 320, h: 66 };
     ctx.fillStyle = 'rgba(15,22,40,0.7)'; rr(pb.x, pb.y, pb.w, pb.h, 12); ctx.fill();
     text('Each green adds +0.1x (10 greens = 1x). Boosts add a full +3 / +10 / +100.', W / 2, 396, 10.5, '#9fb3e8', 'center', 600, false);
-    text('Max 100x with 3 lives · 50x with 2 · 10x with 1  (auto cash-out)', W / 2, 412, 11, GOLD, 'center', 700, false);
+    text('Max 100x with 3 lives · 50x with 2 · 10x with 1  (pinned, play continues)', W / 2, 412, 11, GOLD, 'center', 700, false);
     text('Points = wager × leverage × % move (right +, wrong −)', W / 2, 428, 11, '#cfd8ff', 'center', 700, false);
     text('Loss capped at −100% of wager · flat = 0 · liquidation = −100%', W / 2, 442, 10.5, '#ff9aa9', 'center', 700, false);
   }
@@ -1718,7 +1730,7 @@ function drawHUD() {
   else if ((state === 'play' || state === 'pause') && G.calmPh === 'none') { const nz = G.nextCalm - G.t; if (nz > 0 && nz <= 15 && G.nextCalm < TIME_LIMIT - 10) text('SAFE ZONE IN ' + Math.ceil(nz) + 's', W / 2, 13, 10, GREEN, 'center', 800, false); }
   const cap = lifeCap(), crashing = (G.crashT || 0) > 0, crashDur = G.crashDur || 0.6;
   const shown = crashing ? lerp(G.rm, G.crashFrom, clamp(G.crashT / crashDur, 0, 1)) : G.rm;
-  const lcol = crashing ? RED : (shown > 0.05 ? GREEN : '#8fa3d9');
+  const lcol = crashing ? RED : (atCap() ? GOLD : (shown > 0.05 ? GREEN : '#8fa3d9'));
   const live = state === 'play' || state === 'pause' || state === 'liqseq';
   if (live) {   // dark backing so falling candles never muddy the readouts, then the mini chart strip
     const bg = ctx.createLinearGradient(0, 0, 0, 142); bg.addColorStop(0, 'rgba(5,8,18,0.92)'); bg.addColorStop(0.85, 'rgba(5,8,18,0.86)'); bg.addColorStop(1, 'rgba(5,8,18,0)');
@@ -1728,8 +1740,8 @@ function drawHUD() {
   // row 1: lives · overall LEVERAGE · projected P&L
   for (let i = 0; i < 3; i++) heart(18 + i * 22, 22, 1.0, i < G.lives);
   const capFlash = G.capFlash || 0, capUp = G.capUp || 0;
-  const capCol = capFlash > 0 ? RED : (capUp > 0 ? GOLD : '#9fb3e8');
-  text('MAX ' + cap + 'x LEV', 12 + (capFlash > 0 ? Math.sin(time * 40) * 3 * capFlash : 0), 43, 9 + (capFlash > 0 ? capFlash * 3 : 0) + (capUp > 0 ? capUp * 2 : 0), capCol, 'left', 800, true);
+  const pinned = atCap() && !crashing, capCol = capFlash > 0 && !pinned ? RED : (pinned || capUp > 0 ? GOLD : '#9fb3e8');
+  text((pinned ? 'CAPPED · ' : '') + 'MAX ' + cap + 'x LEV', 12 + (capFlash > 0 ? Math.sin(time * 40) * 3 * capFlash : 0), 43, 9 + (capFlash > 0 || pinned ? 1 : 0) + (capUp > 0 ? capUp * 2 : 0), capCol, 'left', 800, true);
   if (G.shield) { ctx.fillStyle = C_DIA; ctx.beginPath(); ctx.moveTo(86, 12); ctx.lineTo(93, 16); ctx.lineTo(86, 26); ctx.lineTo(79, 16); ctx.closePath(); ctx.fill(); }
   text(fmtLev(shown) + ' LEV', W / 2, 36, crashing ? 24 + G.crashT * 10 : 24, lcol, 'center', 900, false);
   const gf = gainF(), smHud = speedMult();
@@ -1758,6 +1770,10 @@ function drawHUD() {
     } else text('open price not captured (feed offline)', 10, 90, 9.5, '#7f93c9', 'left', 700, false);
     const age = liveAge(), fl = FEED.live && !FEED.offline;
     text(fl ? 'LIVE ' + (age != null ? age.toFixed(1) + 's' : '') : 'offline', W - 10, 90, 9, fl ? '#7fe8b5' : '#7f93c9', 'right', 700, false);
+    if (pinned) {
+      ctx.fillStyle = 'rgba(255,210,74,0.16)'; rr(8, 136, W - 16, 16, 8); ctx.fill();
+      text('CAPPED · cash out when your call is winning', W / 2, 148, 9.5, GOLD, 'center', 800, false);
+    }
   }
   if (state === 'play' || state === 'pause') drawCash();
   if ((state === 'play' || state === 'pause') && G.calmPh === 'on') drawCalm();
@@ -1770,8 +1786,10 @@ function drawHUD() {
     text('SAFE', G.rugGap * CW + gw / 2, 190, 16, GREEN, 'center', 800, true);
     ctx.fillStyle = 'rgba(255,59,92,' + (a * 0.12) + ')'; ctx.fillRect(0, 0, W, H);
   }
-  if (G.bannerT > 0) { const k = G.bannerT / G.bannerD, s = 24 + Math.sin((1 - k) * Math.PI) * 6; ctx.globalAlpha = Math.min(1, k * 3);
-    text(G.banner, W / 2, 290, s, G.banner.startsWith('RUG') || G.banner.startsWith('MAX') || G.banner.startsWith('LIQ') ? RED : (/BOOST/.test(G.banner) ? GOLD : GREEN)); ctx.globalAlpha = 1; }
+  if (G.bannerT > 0) { const k = G.bannerT / G.bannerD, lines = String(G.banner).split('\n'), long = lines.length > 1, sz = (long ? 16 : 24) + Math.sin((1 - k) * Math.PI) * (long ? 3 : 6);
+    const bcol = G.banner.startsWith('RUG') || G.banner.startsWith('MAX DROPPED') || G.banner.startsWith('LIQ') ? RED : (/BOOST|MAX LEV|CAPPED/.test(G.banner) ? GOLD : GREEN);
+    ctx.globalAlpha = Math.min(1, k * 3);
+    lines.forEach((ln, i) => text(ln, W / 2, (long ? 268 : 290) + i * (sz + 6), sz, bcol)); ctx.globalAlpha = 1; }
 }
 function drawFx() {
   ctx.globalCompositeOperation = 'lighter';
@@ -1782,7 +1800,7 @@ function drawFx() {
 }
 
 /* ───────── LONG / SHORT pick (after the market, before the wager) ───────── */
-const PL = { long: { x: 20, y: 172, w: 320, h: 100 }, short: { x: 20, y: 284, w: 320, h: 100 }, back: { x: 100, y: 590, w: 160, h: 26 } };
+const PL = { long: { x: 20, y: 204, w: 320, h: 90 }, short: { x: 20, y: 300, w: 320, h: 90 }, back: { x: 100, y: 590, w: 160, h: 26 } };
 function pickPointer(x, y) {
   if (inRect(PL.long, x, y)) { setPick('long'); return; }
   if (inRect(PL.short, x, y)) { setPick('short'); return; }
@@ -1790,18 +1808,24 @@ function pickPointer(x, y) {
 }
 function drawPick() {
   ctx.fillStyle = 'rgba(4,6,14,0.62)'; ctx.fillRect(0, 0, W, H);
-  text('CALL THE ROUND', W / 2, 52, 26, '#fff');
-  text('Points only · no real money · the open price locks when you start', W / 2, 72, 10.5, '#8fa3d9', 'center', 700, false);
+  text('CALL THE ROUND', W / 2, 42, 24, '#fff');
+  text('Points only · no real money · the open price locks when you start', W / 2, 60, 10, '#8fa3d9', 'center', 700, false);
   const age = liveAge(), live = FEED.live && !FEED.offline && FEED.price > 0;
-  text(FEED.coin + '  ' + (FEED.price > 0 ? '$' + fmtP(FEED.price) : '—'), W / 2, 120, 32, '#fff', 'center', 800, false);
-  if (live) { ctx.fillStyle = GREEN; ctx.beginPath(); ctx.arc(W / 2 - 54, 140, 3, 0, 6.283); ctx.fill(); text('LIVE · updated ' + (age != null ? age.toFixed(1) : '0.0') + 's ago', W / 2 - 46, 144, 11, '#8fa3d9', 'left', 700, false); }
-  else text('offline — no open price, rounds settle at 0 points', W / 2, 144, 11, '#8fa3d9', 'center', 700, false);
+  text(FEED.coin + '  ' + (FEED.price > 0 ? '$' + fmtP(FEED.price) : '—'), W / 2, 100, 28, '#fff', 'center', 800, false);
+  if (live) { ctx.fillStyle = GREEN; ctx.beginPath(); ctx.arc(W / 2 - 54, 118, 3, 0, 6.283); ctx.fill(); text('LIVE · updated ' + (age != null ? age.toFixed(1) : '0.0') + 's ago', W / 2 - 46, 122, 11, GREEN, 'left', 700, false); }
+  else text('offline — no open price, rounds settle at 0 points', W / 2, 122, 11, '#8fa3d9', 'center', 700, false);
+  // the rocket always wants greens, no matter which way you call the price
+  ctx.fillStyle = 'rgba(25,240,160,0.12)'; rr(16, 132, W - 32, 64, 12); ctx.fill();
+  ctx.strokeStyle = GREEN; ctx.lineWidth = 1.6; rr(16, 132, W - 32, 64, 12); ctx.stroke();
+  text('LONG OR SHORT, THE ROCKET ALWAYS', W / 2, 152, 12, GOLD, 'center', 800, false);
+  text('WANTS GREEN CANDLES', W / 2, 168, 16, GREEN, 'center', 900, false);
+  text('Greens build leverage; your call decides if that leverage wins or loses.', W / 2, 186, 9.5, '#cfd8ff', 'center', 700, false);
   for (const k of ['long', 'short']) {
     const r = PL[k], g = k === 'long', col = g ? GREEN : RED, on = BET.pick === k;
     ctx.fillStyle = g ? 'rgba(25,240,160,0.13)' : 'rgba(255,59,92,0.13)'; rr(r.x, r.y, r.w, r.h, 16); ctx.fill();
     ctx.strokeStyle = col; ctx.lineWidth = on ? 4 : 2.5; rr(r.x, r.y, r.w, r.h, 16); ctx.stroke();
-    text((g ? '▲ LONG' : '▼ SHORT'), W / 2, r.y + 50, 38, col, 'center', 900, false);
-    text(g ? 'right if the close is ABOVE the open' : 'right if the close is BELOW the open', W / 2, r.y + 76, 13, '#e8eefc', 'center', 700, false);
+    text((g ? '▲ LONG' : '▼ SHORT'), W / 2, r.y + 44, 34, col, 'center', 900, false);
+    text(g ? 'right if the close is ABOVE the open' : 'right if the close is BELOW the open', W / 2, r.y + 70, 12, '#e8eefc', 'center', 700, false);
   }
   const pb = { x: 20, y: 398, w: 320, h: 136 };
   ctx.fillStyle = 'rgba(15,22,40,0.78)'; rr(pb.x, pb.y, pb.w, pb.h, 12); ctx.fill();
@@ -1812,11 +1836,12 @@ function drawPick() {
   text('e.g. 37x × +0.42% = +15.54%  →  +15.54 pts on 100', W / 2, pb.y + 93, 10.5, '#9fe8c9', 'center', 700, false);
   text('WRONG call = negative %, capped at −100% of the wager.', W / 2, pb.y + 111, 10.5, RED, 'center', 800, false);
   text('Flat = 0 · liquidation = full loss', W / 2, pb.y + 125, 10, '#ff9aa9', 'center', 700, false);
-  text('BANKROLL  ' + fmtPts(bank.bal) + ' pts', W / 2, 558, 13, bank.bal > 0 ? GOLD : RED, 'center', 700, false);
+  text('BANKROLL  ' + fmtPts(bank.bal) + ' pts', W / 2, 548, 13, bank.bal > 0 ? GOLD : RED, 'center', 700, false);
   pill(PL.back, 'rgba(15,22,40,0.85)', 'rgba(255,255,255,0.22)', 1);
   text('‹ CHANGE MARKET', PL.back.x + PL.back.w / 2, PL.back.y + 17, 11, '#cfd8ff', 'center', 800, false);
   text('← / L = long   ·   → / S = short', W / 2, 632, 10, '#6f82b8', 'center', 600, false);
 }
+
 
 /* ───────── coin select (every round, before betting) ───────── */
 const CL = (() => {
@@ -1969,7 +1994,7 @@ function cardStatsFromRound() {
     caught: G.caught, bestStreak: G.bestStreak, redsHit: G.redsHit, trapsDodged: G.trapsDodged, trapsHit: G.trapsHit,
     lev3: G.lg[3], lev10: G.lg[10], lev100: G.lg[100], rugs: G.rugs, bulls: G.bullCount || 0, lives: Math.max(0, G.lives), maxSpeed: G.maxSpeed,
     liq: G.liqs, dias: G.dias, shieldSaves: G.shieldSaves,
-    pick: G.pick || null, pickRes: G.pickRes || null, levPct: G.levPct != null ? G.levPct : null, openTs: op.ts || null, closeTs: cl.ts || null };
+    pick: G.pick || null, pickRes: G.pickRes || null, hitCap: !!G.hitCap, levPct: G.levPct != null ? G.levPct : null, openTs: op.ts || null, closeTs: cl.ts || null };
 }
 function roundPath() {                              // prefer the real tick stream between OPEN and CLOSE; fall back to the 0.5s samples
   const mp = G.path.p.filter(v => v != null);
@@ -2461,7 +2486,7 @@ window.__pd = {
   get state() { return state; }, get G() { return G; }, PF, startRun, W, H, PY, PR,
   skip(t) { G.t += t; }, setBest(v) { best = v; },
   tune(o) { if (o.LIQ_P0 != null) LIQ_P0 = o.LIQ_P0; if (o.RED_EASE != null) RED_EASE = o.RED_EASE; }, FEED, update, pRed, baseRed, setCoin, coinChipBoxes, feedApplyPrice, feedMock, feedGoOffline, LIVE_MARKER, PRO_MARKER, LIFE_MARKER, LEV_MARKER, REKT_MARKER, SPEED_MARKER, LIQ_MARKER, qof,
-  get bank() { return bank; }, BET, BL, CL, CASH_R, enterCoin, confirmCoin, enterPick, setPick, flipPick, enterBet, PL, PICK_MARKER, LEV_UNIT, GREEN_UNIT, CALM_EVERY, CALM_DUR, judgePick, settlePayout, pickLive, projected, feedRates, feedTopUp, feedRest, restPrice, fieldClear, calmHold, startRound, endRound, cashOut, cashPress, checkDay, switchIdentity, setStake, addMult, hit, lifeCap, redLoss, growth, levGain, trapLoss, spawnRow, spawnCage100, spawn10x, planCage100, validateCagePlan, laneClearance, gapClearance, pathNeed, pickTrapLev, momUnit, isGreen, hash53, bankSave, bankLoad, addCand, COLS, CW,
+  get bank() { return bank; }, BET, BL, CL, CASH_R, enterCoin, confirmCoin, enterPick, setPick, flipPick, enterBet, PL, PICK_MARKER, CAP_HOLD_MARKER, LEV_UNIT, GREEN_UNIT, atCap, CALM_EVERY, CALM_DUR, judgePick, settlePayout, pickLive, projected, feedRates, feedTopUp, feedRest, restPrice, fieldClear, calmHold, startRound, endRound, cashOut, cashPress, checkDay, switchIdentity, setStake, addMult, hit, lifeCap, redLoss, growth, levGain, trapLoss, spawnRow, spawnCage100, spawn10x, planCage100, validateCagePlan, laneClearance, gapClearance, pathNeed, pickTrapLev, momUnit, isGreen, hash53, bankSave, bankLoad, addCand, COLS, CW,
   speed, speedTarget, tickSpeedF, speedMult, moveBoost, latSpeed, baseFall, planFallSpeed, cageRowDy, lev100Ready, rowInterval,
   liqChance, liqForbiddenCols, pickLiqCol, armLiqWarn, spawnLiqAt, releaseLiq, beginLiq, updateLiqSeq, skipLiqSeq, simRound, liqAppearY, liqTimeF, liqGreedF, liqFallF, steerLiq, tryArmLiq, tickLiqWarns, drawLiqWarns,
   RC, CARDS_MARKER, PK, OL, TL, COLL, TOAST, packSkip, packSkipNow, packUpdate, tearAdvance, packFinish, openCollection, collBack, collLayout, collSort, viewCard, shareCard, exportCollection, cardStatsFromRound, cardsAtRoundEnd, priceNow, packsOpened, pfRunQueued, collRefresh,

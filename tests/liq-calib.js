@@ -32,7 +32,7 @@ const AI = require('./liq-ai');
       for (let i = 0; i < n; i++) {
         pd.bank.bal = 20000; pd.bankSave();
         const cashAt = cfg.cash ? cfg.cash() : 0;
-        const ai = { reactMs: mode === 'typical' ? 0.25 : (mode === 'skilled' ? 0.04 : 0), act: makeAct(mode, cashAt, !!cfg.aware) };
+        const ai = { reactMs: mode === 'typical' ? 0.25 : 0.04, act: makeAct(mode === 'capWait' ? 'skilled' : mode, cashAt, !!cfg.aware) };
         const r = pd.simRound(ai, { stake: 100, dt: 1 / 30, fastLiq: true, vol: cfg.vol });
         out.push(r);
       }
@@ -47,7 +47,7 @@ const AI = require('./liq-ai');
       return {
         n, loss: +(loss / n).toFixed(3), win: +(win / n).toFixed(3), even: +(even / n).toFixed(3), liq: +(liq / n).toFixed(3), avgReturn: +ret.toFixed(3),
         reasons, picks, medFinal: +finals[Math.floor(n / 2)].toFixed(2), meanFinal: +(out.reduce((a, r) => a + r.final, 0) / n).toFixed(2),
-        meanT: +(out.reduce((a, r) => a + r.t, 0) / n).toFixed(1), calms: +(out.reduce((a, r) => a + (r.calms || 0), 0) / n).toFixed(2)
+        meanT: +(out.reduce((a, r) => a + r.t, 0) / n).toFixed(1), calms: +(out.reduce((a, r) => a + (r.calms || 0), 0) / n).toFixed(2), hitCap: +(out.filter(r => r.hitCap).length / n).toFixed(3)
       };
     };
     const CASH_T = (TUNE && TUNE.cashT) || [15 * pd.GREEN_UNIT, 40 * pd.GREEN_UNIT], CASH_S = (TUNE && TUNE.cashS) || [20 * pd.GREEN_UNIT, 80 * pd.GREEN_UNIT]; if (TUNE) { delete TUNE.cashT; delete TUNE.cashS; }
@@ -58,8 +58,9 @@ const AI = require('./liq-ai');
       typicalAware: run('typical', Math.floor(typN * 0.6), { cash: tc, aware: true }),
       skilledNaive: run('skilled', skN),
       skilledAware: run('skilled', skN, { cash: sc, aware: true }),
+      capWait: run('capWait', skN, { cash: () => 'cap', aware: true }),
       idle: run('idle', idN),
-      tune: TUNE, LEV_UNIT: pd.LEV_UNIT
+      tune: TUNE, LEV_UNIT: pd.LEV_UNIT, GREEN_UNIT: pd.GREEN_UNIT
     };
   }, { AI, nArg, TUNE });
   const fs2 = require('fs'); fs2.writeFileSync(__dirname + '/pick-calib-results.json', JSON.stringify(res, null, 1));
