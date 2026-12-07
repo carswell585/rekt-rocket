@@ -14,28 +14,34 @@ No build step, no assets, no libraries: `index.html` + `game.js` + `config.js`. 
 4. **Play the round.** The multiplier starts at **1.00x** and is built from gameplay. Payout = `floor(stake × final multiplier)`, credited to the bankroll. The live payout shows on the HUD.
 5. **Cash out** any time (CASH OUT pill, two taps to avoid accidents, or `C`). Dying (3 hearts), the 3:00 market close, or hitting the cap also ends the round at the current multiplier.
 6. **Busted?** At 0 points: "busted for today, come back after the reset". Free **practice rounds** follow the same coin-select → start flow and never change the balance.
-7. Goal: finish the day with the largest balance. Balance is capped at 50,000.
+7. Goal: finish the day with the largest balance. Balance is capped at 500,000.
 
 ## Multiplier rules (exact)
 | Event | Effect on multiplier |
 |---|---|
 | Round start | 1.00x |
-| Green candle | **+0.04x** × gain |
-| Whale (gold star) | **+0.30x** × gain |
-| Red candle hit (costs a heart, resets streak) | **−0.40x** (shield absorbs the hit and the loss) |
-| Rug pull dodged | **+0.25x** |
-| Close call (near miss on a red) | +0.02x |
-| Bull run starts (25-streak, then every +25) | +0.15x, and gains are doubled for 8 s |
+| Green candle | **+0.035x × gain** plus **0.5% of the current multiplier × streak** |
+| Whale (gold star) | **+0.22x × gain** plus **4% of current × streak** |
+| Red candle hit (costs a heart, resets streak) | loses the larger of **1.00x** or **35% of the current multiplier**. A diamond shield absorbs the hit and the loss. |
+| Rug pull dodged | **+0.25x × gain** plus **3% of current × streak** |
+| Close call (near miss on a red) | +0.005x |
+| Bull run starts (25-streak, then every +25) | +0.20x + 3% of current, and *additive* gains are doubled for 8 s |
 | Time drain (outside bull run) | −0.003x per second |
-| Floor / cap | 0.00x (stake lost) / **6.00x** (auto cash-out) |
+| Life caps (auto cash-out at the cap) | **100x** with 3 lives, **50x** with 2 lives, **10x** with 1 life. Losing a life immediately clamps the multiplier down to the new cap if it's above it (this does not cash out). If a bull run restores a life, the cap goes back up; the multiplier itself is not restored. |
+| Floor | 0.00x (stake lost) |
 
-*gain* = `(1 + 0.25 × min(6, floor(streak/5)))` × (2 in a bull run), so a long streak raises gains up to 2.5x (5x in a bull run). A missed green costs 2 streak. Live-price momentum changes the green/red mix (25–75% red), never the multiplier values.
-Measured with bots: a stationary bot dies at ≈0.3x, a weak dodger bot ≈ 2–3x after 70 s, a near-perfect bot hits 6.00x in 15–30 s (humans will not).
+*gain* = `(1 + 0.25 × min(6, floor(streak/5)))` × (2 in a bull run), so a long streak raises additive gains up to 2.5x (5x in a bull run). The percentage term uses only the streak factor, not the bull 2x, so late-game growth is exciting but not explosive during a bull run. A missed green costs 2 streak. Live-price momentum changes the green/red mix (25–75% red), never the multiplier values.
+
+Measured with bots: a stationary bot dies at 0x, a weak dodge-only bot stays around or below 1x (a red often wipes the edge), and a near-perfect bot can hit the 100x cap in about a minute if it never gets hit — rare for a human.
+
+The HUD shows **MAX 100x** (or 50x / 10x) next to the hearts. When the cap drops, the label slams red and a banner reads “MAX DROPPED TO 50x”. The multiplier number visibly crashes on a red hit.
 
 ## Look and hitboxes
 Falling candles and the background chart use a TradingView-style look: crisp rectangular bodies, thin centered upper and lower wicks of varying length (including dojis and pin bars), and flat exchange colors (`#26a69a` green, `#ef5350` red) with no glow or gradient on the bodies. Whales are gold-outlined candles with a star, diamonds are faceted cyan candles, and a rug pull is a wide red bar with a long lower wick (a dump candle) and a “RUG” label.
 
-**Hitboxes use the rectangular body plus a small margin only.** Upper and lower wicks are visual; they do not collect, damage, or count as a close call. The rug wall’s long wick is also visual — only the wide body can hit you.
+You fly a small rocket (body, nose cone, fins, window, and a flickering exhaust that burns harder in a bull run), about 20% bigger than the old coin/bolt. **The rocket hitbox is a circle of radius 17 at the body center** (the old coin was 15) — a modest, fair bump. The nose sticks out a little past that circle; the exhaust is visual only and never collects or gets hit.
+
+**Candle hitboxes use the rectangular body plus a small margin only.** Upper and lower wicks are visual; they do not collect, damage, or count as a close call. The rug wall’s long wick is also visual — only the wide body can hit you.
 
 The background chart (when ticks are in) draws a short OHLC history with a faint price grid, right-hand axis labels, and a dashed current-price line. Copy still does not pitch tokens as investments or profit.
 
@@ -58,10 +64,10 @@ Without a game ID the game runs standalone: the SDK is never loaded, nothing is 
 * New UTC day: bankroll, peak and submitted counters reset.
 
 ### Suggested anti-cheat limits (set when registering the game)
-* `maxScorePerSession` ≈ **50000** (balance cap is 50,000 and one round can pay at most 6.00x of the stake, so any bigger delta is impossible)
-* `maxCumulativePointsPerDay` ≈ **50000**
+* `maxScorePerSession` ≈ **500000** (the table cap is 500,000; a 100x ALL-IN on a 1,000-point start pays 100,000, and later rounds can compound up to the table cap)
+* `maxCumulativePointsPerDay` ≈ **500000**
 * `maxSessionsPerDay` ≈ **30**
-Tighten after watching real data: a 6x ALL-IN streak is only realistic for a few players per day, so ≈ 6000–12000 for both point limits is a sensible first guess.
+Tighten after watching real data. A 100x run with all three lives is rare, so **100,000–250,000** for both point limits is a sensible first guess (100,000 is the most a first-round all-in can pay).
 
 ### Tamper note (honest)
 Balance lives in a checksummed localStorage blob. A hand-edited blob fails the check and the player gets a practice-only day. This is basic anti-tamper only: client-side JS can always be cheated (clear storage for a fresh 1,000, call functions in the console). The real guard is play.fun's server-side limits above plus its per-day point dedupe.
@@ -71,7 +77,7 @@ Balance lives in a checksummed localStorage blob. A hand-edited blob fails the c
 2. On play.fun, create the game with that URL (portrait, platform `web`) and the limits above.
 3. Put your **public creator API key** in `<meta name="x-ogp-key">` in `index.html` (or `PLAYFUN_API_KEY` in `config.js`). Never a secret key.
 4. Put the **Game UUID** in `PLAYFUN_GAME_ID` in `config.js` (or rely on `?gameId=` in the iframe URL).
-5. Push; wait 1–3 min for Pages; `curl -s <pages-url> | grep PRO-CANDLES-v1`.
+5. Push; wait 1–3 min for Pages; `curl -s <pages-url> | grep LIFE-ROCKET-v1`.
 
 The game pauses on the SDK's `GamePause`/`GameResume` events. If the SDK fails to load, the game stays fully playable.
 
@@ -79,6 +85,6 @@ Layout follows the play.fun iframe rules: full-height flex column, `#main` is th
 appears when the URL has `?inDashboard=true` (clears play.fun's header), SDK `--ogp-safe-top-inset` is honoured, no `position:fixed`.
 
 ## Tests
-`tests/bank-test.js` (Playwright): the 1,000-point bankroll suite (stake UI, payout math, 6.00x cap, red −0.40x, bust/practice, daily reset, checksum, SDK deltas, bots), plus the coin-select flow (appears before betting on every round, including the second and third, and switching coins changes the feed symbol), 393×852 / 1280×800 layout, and zero console errors. `tests/feed-test.js` covers the live price mapping. Screenshots go to `screenshots-review/` (git-ignored).
+`tests/bank-test.js` (Playwright): the 1,000-point bankroll suite (stake UI, payout math, life-based 100x/50x/10x caps and the clamp on life loss, red `max(1.00x, 35%)` penalty, bust/practice, daily reset, checksum, SDK deltas, bots), plus the coin-select flow, 393×852 / 1280×800 layout, and zero console errors. `tests/feed-test.js` covers the live price mapping. Screenshots go to `screenshots-review/` (git-ignored).
 
 Copy rule: points only; never pitch tokens as profit or an investment.

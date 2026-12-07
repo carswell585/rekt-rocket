@@ -5,20 +5,26 @@
 const CFG = window.PUMPDODGE_CONFIG || {};
 const W = 360, H = 640;           // logical portrait resolution
 const COLS = 6, CW = W / COLS;
-const PY = 548, PR = 15;          // player y and radius
+const PY = 548, PR = 17;          // player y and hitbox radius (rocket is ~20% bigger than the old 15px coin; hitbox is the body, not the flame)
 const GREEN = '#19f0a0', RED = '#ff3b5c', GOLD = '#ffd24a', CYAN = '#5be7ff';
 const TIME_LIMIT = 180;   // seconds: "market close" — hard cap so every session is 1–3 minutes
 const LS_BEST = 'pumpdodge_bestmult_v1';
 // Wager rules (points only — no real money, nothing is bought or sold)
 const START_BANK = 1000;          // daily bankroll per player, resets 00:00 UTC
-const BANK_CAP = 50000;           // table limit on the daily balance
-const M_START = 1.0, M_CAP = 6.0; // round multiplier starts at 1.00x, hard cap 6.00x (auto cash-out)
-const M_GREEN = 0.04, M_WHALE = 0.30, M_RED = 0.40, M_RUG = 0.25, M_CLOSE = 0.02, M_BULLSTART = 0.15, M_DRAIN = 0.003;
+const BANK_CAP = 500000;          // table limit on the daily balance
+const M_START = 1.0, M_CAP = 100; // absolute max (3 lives); see lifeCap()
+const CAP_AT = [0, 10, 50, 100];  // max multiplier by remaining lives: 1→10x, 2→50x, 3→100x
+const M_GREEN = 0.035, M_GREEN_PCT = 0.005;   // additive + % of current, % scales with streak only
+const M_WHALE = 0.22, M_WHALE_PCT = 0.04;
+const M_RED_FLAT = 1.0, M_RED_FRAC = 0.35;    // red hits take max(1.00x, 35% of current)
+const M_RUG = 0.25, M_RUG_PCT = 0.03;
+const M_CLOSE = 0.005, M_BULLSTART = 0.20, M_BULL_PCT = 0.03, M_DRAIN = 0.003;
 const BANK_SALT = 'pd1|candles|';
 const LS_COIN = 'pumpdodge_coin_v1';
 const WAGER_MARKER = 'WAGER-BANK-v1';
 const LIVE_MARKER = 'LIVE-TICKER-CB-v1';
-const PRO_MARKER = 'PRO-CANDLES-v1';   // Pages deploy marker — also in index.html
+const PRO_MARKER = 'PRO-CANDLES-v1';
+const LIFE_MARKER = 'LIFE-ROCKET-v1';   // Pages deploy marker — also in index.html
 const C_UP = '#26a69a', C_DN = '#ef5350', C_WHALE = '#e8b923', C_DIA = '#26c6da';  // TradingView-style candle colors
 const COIN_ORDER = ['BTC', 'ETH', 'SOL'];
 const COINS = {
@@ -432,7 +438,7 @@ for (let i = 0; i < 50; i++) bg.stars.push({ x: rand(0, W), y: rand(0, H), r: ra
 function newGame() {
   return { t: 0, score: 0, lives: 3, streak: 0, bestStreak: 0, shield: false, invuln: 0, bull: 0, bullNext: 25, bullCount: 0,
     cands: [], parts: [], texts: [], shake: 0, flash: 0, flashCol: '#fff', spawnT: 0.6, rugT: 17, rugWarn: 0, rugGap: 2, gapCol: 2,
-    px: W / 2, vx: 0, target: W / 2, hist: [100], histT: 0, rm: M_START, peakM: M_START, stake: 0, practice: false, reason: '', day: utcDay(), cashArm: 0, final: 1, payout: 0, net: 0, caught: 0, dodged: 0, rugs: 0, hitstop: 0, combo: 0, banner: '', bannerT: 0, rugPending: false };
+    px: W / 2, vx: 0, target: W / 2, hist: [100], histT: 0, rm: M_START, peakM: M_START, stake: 0, practice: false, reason: '', day: utcDay(), cashArm: 0, final: 1, payout: 0, net: 0, caught: 0, dodged: 0, rugs: 0, hitstop: 0, combo: 0, banner: '', bannerT: 0, rugPending: false, capFlash: 0, capUp: 0, crashT: 0, crashFrom: M_START };
 }
 G = newGame();
 const level = () => Math.floor(G.t / 12);
@@ -444,8 +450,11 @@ function pRed() {
   const shift = clamp(FEED.smoothed / coinCfg().scalePct, -1, 1) * 0.25;
   return clamp(0.50 - shift, 0.25, 0.75);
 }
-const streakF = () => 1 + 0.25 * Math.min(6, Math.floor(G.streak / 5));            // streak scales green gains: x1 … x2.5
-const gainF = () => streakF() * (G.bull > 0 ? 2 : 1);                              // bull run doubles every gain
+const streakF = () => 1 + 0.25 * Math.min(6, Math.floor(G.streak / 5));            // streak scales gains: x1 … x2.5
+const gainF = () => streakF() * (G.bull > 0 ? 2 : 1);                              // bull run doubles additive gains
+const lifeCap = (n) => CAP_AT[clamp(n == null ? (G && G.lives) || 0 : n, 0, 3)];
+const redLoss = (rm) => Math.max(M_RED_FLAT, (rm || 0) * M_RED_FRAC);
+const growth = (add, pct) => add * gainF() + (G.rm || 0) * pct * streakF();         // % growth uses streak, not the bull 2x
 
 const BET = { stake: 100, typed: '', drag: false };
 function clampStake() { BET.stake = bank.bal <= 0 ? 0 : clamp(Math.round(BET.stake || 1), 1, bank.bal); }
@@ -527,21 +536,33 @@ function shake(v) { G.shake = Math.max(G.shake, v); }
 function flash(col, v) { G.flash = v; G.flashCol = col; }
 function addMult(d, x, y, col, label) {
   if (state !== 'play') return;
-  G.rm = clamp(G.rm + d, 0, M_CAP); G.peakM = Math.max(G.peakM, G.rm);
+  const cap = lifeCap();
+  G.rm = clamp(G.rm + d, 0, cap); G.peakM = Math.max(G.peakM, G.rm);
   floatText((label ? label + ' ' : '') + (d >= 0 ? '+' : '−') + Math.abs(d).toFixed(2) + 'x', x, y, col || '#fff', label ? 14 : 16);
-  if (G.rm >= M_CAP - 1e-9) endRound('max');
+  if (d > 0 && G.rm >= cap - 1e-9) endRound('max');
 }
 
 /* ───────────────────────── update ───────────────────────── */
 function hit(c) {
   if (G.invuln > 0) return;
-  c.dead = true; burst(c.x, c.y, RED, 22, 260, 0.7, 3.5);
+  c.dead = true; burst(c.x, c.y, RED, 36, 340, 0.9, 4.5);
   if (G.shield) { G.shield = false; G.invuln = 0.9; sfx.shield(); shake(7); flash(CYAN, 0.25); floatText('SHIELD BROKEN', G.px, PY - 40, CYAN, 15); burst(G.px, PY, CYAN, 18, 220); return; }
-  G.lives--; G.invuln = 1.3; G.hitstop = 0.07; shake(16); flash(RED, 0.4); sfx.hit();
-  addMult(-M_RED, c.x, PY - 60, RED, 'RED');
+  const before = G.rm, loss = redLoss(G.rm);
+  G.lives--; G.invuln = 1.45; G.hitstop = 0.14; shake(28); flash(RED, 0.75); sfx.hit();
+  let next = Math.max(0, before - loss);
+  const cap = lifeCap();
+  let clamped = false;
+  if (G.lives > 0 && next > cap) { next = cap; clamped = true; }   // life loss drops the cap; do not auto cash out
+  G.crashFrom = before; G.crashT = 0.6; G.rm = next;
+  floatText('RED −' + (before - next).toFixed(2) + 'x', c.x, PY - 64, RED, 18);
+  if (clamped) {
+    G.capFlash = 1.6;
+    banner('MAX DROPPED TO ' + cap + 'x', 1.6);
+    floatText('MAX ' + cap + 'x', G.px, PY - 88, GOLD, 18);
+  }
   if (G.streak >= 5) floatText('STREAK LOST', G.px, PY - 40, RED, 15);
-  G.streak = 0; if (navigator.vibrate) try { navigator.vibrate(40); } catch (e) { }
-  burst(G.px, PY, GOLD, 16, 220);
+  G.streak = 0; if (navigator.vibrate) try { navigator.vibrate(80); } catch (e) { }
+  burst(G.px, PY, GOLD, 22, 280);
   if (G.lives <= 0) endRound('dead');
 }
 function gameOver(closed) { endRound(closed ? 'closed' : 'dead'); }
@@ -549,7 +570,7 @@ function gameOver(closed) { endRound(closed ? 'closed' : 'dead'); }
 function endRound(reason) {
   if (state !== 'play') return;
   state = 'over'; overT = 0; G.reason = reason; G.closed = reason === 'closed'; G.bannerT = 0; G.rugWarn = 0; G.cashArm = 0; A.musicOn = false;
-  const m = clamp(G.rm, 0, M_CAP); G.final = m;
+  const m = clamp(G.rm, 0, M_CAP); G.final = m;   // absolute 100x ceiling; a death still pays the post-hit multiplier
   if (G.practice) { G.payout = 0; G.net = 0; }
   else {
     G.payout = Math.floor(G.stake * m + 1e-9); G.net = G.payout - G.stake;
@@ -571,11 +592,11 @@ function collect(c) {
   if (c.type === 'dia') { G.shield = true; sfx.gem(); burst(c.x, c.y, CYAN, 20, 200); floatText('DIAMOND HANDS', c.x, c.y - 20, CYAN, 15); flash(CYAN, 0.15); return; }
   G.streak++; G.caught++; G.bestStreak = Math.max(G.bestStreak, G.streak);
   const gf = gainF();
-  if (c.type === 'whale') { addMult(M_WHALE * gf, c.x, c.y - 20, GOLD, 'WHALE'); sfx.whale(); burst(c.x, c.y, GOLD, 30, 280, 0.8, 4); shake(6); flash(GOLD, 0.15); }
-  else { addMult(M_GREEN * gf, c.x, c.y - 16, GREEN); sfx.catch(G.streak - 1); burst(c.x, c.y, GREEN, 10, 150); }
+  if (c.type === 'whale') { addMult(growth(M_WHALE, M_WHALE_PCT), c.x, c.y - 20, GOLD, 'WHALE'); sfx.whale(); burst(c.x, c.y, GOLD, 30, 280, 0.8, 4); shake(6); flash(GOLD, 0.15); }
+  else { addMult(growth(M_GREEN, M_GREEN_PCT), c.x, c.y - 16, GREEN); sfx.catch(G.streak - 1); burst(c.x, c.y, GREEN, 10, 150); }
   if (G.streak > 0 && G.streak % 5 === 0) { floatText('GAIN ×' + gainF().toFixed(2).replace(/0$/, ''), G.px, PY - 56, GOLD, 18); shake(3); }
   if (state !== 'play') return;
-  if (G.streak >= G.bullNext && G.bull <= 0) { G.bull = 8; G.bullNext += 25; G.bullCount++; banner('BULL RUN!  gains 2x', 1.4); sfx.bull(); flash(GREEN, 0.3); shake(8); addMult(M_BULLSTART, G.px, PY - 80, GREEN, 'BULL RUN');
+  if (G.streak >= G.bullNext && G.bull <= 0) { G.bull = 8; G.bullNext += 25; G.bullCount++; banner('BULL RUN!  gains 2x', 1.4); sfx.bull(); flash(GREEN, 0.3); shake(8); addMult(M_BULLSTART + G.rm * M_BULL_PCT, G.px, PY - 80, GREEN, 'BULL RUN');
     for (const k of G.cands) if (k.type === 'r') { k.type = 'g'; k.bullG = true; burst(k.x, k.y, GREEN, 6, 120); } }
 }
 function update(dt) {
@@ -583,6 +604,9 @@ function update(dt) {
   if (G.t >= TIME_LIMIT) { G.t = TIME_LIMIT; endRound('closed'); return; }
   if (G.hitstop > 0) { G.hitstop -= dt; dt = 0; }
   G.cashArm = Math.max(0, G.cashArm - dt);
+  G.capFlash = Math.max(0, (G.capFlash || 0) - dt);
+  G.capUp = Math.max(0, (G.capUp || 0) - dt);
+  G.crashT = Math.max(0, (G.crashT || 0) - dt);
   if (G.bull <= 0) G.rm = Math.max(0, G.rm - M_DRAIN * dt);      // slow time drain: sitting still slowly bleeds the multiplier
   const sp = speed();
   // player
@@ -590,7 +614,7 @@ function update(dt) {
   const old = G.px; G.px = lerp(G.px, G.target, Math.min(1, dt * 22)); G.vx = (G.px - old) / Math.max(dt, 1e-4);
   G.invuln = Math.max(0, G.invuln - dt);
   if (G.bull > 0) { G.bull -= dt; if (G.bull <= 0) { G.bull = 0; for (const k of G.cands) if (k.bullG) k.bullG = false;
-    if (G.lives < 3) { G.lives++; floatText('+1 LIFE', G.px, PY - 40, '#ff7aa2', 16); sfx.gem(); } banner('BULL RUN OVER', 1); } }
+    if (G.lives < 3) { G.lives++; G.capUp = 1.0; floatText('+1 LIFE', G.px, PY - 40, '#ff7aa2', 16); floatText('MAX ' + lifeCap() + 'x', G.px, PY - 62, GOLD, 14); sfx.gem(); } banner('BULL RUN OVER', 1); } }
   // spawning
   if (G.rugWarn > 0) {
     G.rugWarn -= dt;
@@ -616,7 +640,7 @@ function update(dt) {
     if (!c.dead && c.y > PY + 60 && !c.passed) {
       c.passed = true;
       if (c.type === 'g' && !c.bullG && G.bull <= 0 && c.y > PY + 60) { if (G.streak >= 3) { floatText('MISS -2', c.x, PY + 30, '#ffffffaa', 12); sfx.miss(); } G.streak = Math.max(0, G.streak - 2); }
-      if (c.type === 'rug' && G.rugPending) { G.rugPending = false; G.rugs++; addMult(M_RUG, W / 2, PY - 70, GOLD, 'RUG DODGED'); sfx.rugDodged(); burst(W / 2, PY, GOLD, 24, 240); shake(4); }
+      if (c.type === 'rug' && G.rugPending) { G.rugPending = false; G.rugs++; addMult(growth(M_RUG, M_RUG_PCT), W / 2, PY - 70, GOLD, 'RUG DODGED'); sfx.rugDodged(); burst(W / 2, PY, GOLD, 24, 240); shake(4); }
     }
     if (c.y > H + 120) c.dead = true;
   }
@@ -779,15 +803,50 @@ function drawCand(c) {
 function drawPlayer() {
   if (G.invuln > 0 && Math.floor(time * 20) % 2 === 0 && !G.shield) return;
   const x = G.px, y = PY; ctx.save(); ctx.translate(x, y); ctx.rotate(clamp(G.vx * 0.0007, -0.35, 0.35));
-  const fl = 10 + Math.random() * 8 + (G.bull > 0 ? 8 : 0);
-  ctx.fillStyle = G.bull > 0 ? GREEN : '#ff9a3c'; ctx.beginPath(); ctx.moveTo(-7, PR - 3); ctx.lineTo(0, PR + fl); ctx.lineTo(7, PR - 3); ctx.fill();
-  ctx.fillStyle = '#fff3b0'; ctx.beginPath(); ctx.moveTo(-3.5, PR - 3); ctx.lineTo(0, PR + fl * 0.55); ctx.lineTo(3.5, PR - 3); ctx.fill();
-  ctx.shadowColor = G.bull > 0 ? GREEN : GOLD; ctx.shadowBlur = G.bull > 0 ? 26 : 14;
-  const g = ctx.createRadialGradient(-4, -5, 2, 0, 0, PR); g.addColorStop(0, '#fff2a8'); g.addColorStop(0.6, GOLD); g.addColorStop(1, '#d9962b');
-  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, PR, 0, 6.283); ctx.fill(); ctx.shadowBlur = 0;
-  ctx.strokeStyle = '#a8701a'; ctx.lineWidth = 2; ctx.stroke(); ctx.beginPath(); ctx.arc(0, 0, PR - 4, 0, 6.283); ctx.strokeStyle = 'rgba(168,112,26,0.6)'; ctx.lineWidth = 1; ctx.stroke();
-  ctx.fillStyle = '#8a5a12'; ctx.beginPath(); ctx.moveTo(2, -8); ctx.lineTo(-5, 1.5); ctx.lineTo(-0.5, 1.5); ctx.lineTo(-2, 8); ctx.lineTo(5, -1.5); ctx.lineTo(0.5, -1.5); ctx.closePath(); ctx.fill();
-  if (G.shield) { ctx.strokeStyle = CYAN; ctx.lineWidth = 2.5; ctx.shadowColor = CYAN; ctx.shadowBlur = 14; ctx.globalAlpha = 0.7 + Math.sin(time * 10) * 0.3; ctx.beginPath(); ctx.arc(0, 0, PR + 7, 0, 6.283); ctx.stroke(); }
+  const bull = G.bull > 0;
+  const flicker = 0.72 + Math.random() * 0.28 + 0.12 * Math.sin(time * 32);
+  const fl = (bull ? 24 : 15) * flicker, fw = bull ? 9 : 6.5;
+  // exhaust — flickers harder in a bull run; not part of the hitbox
+  ctx.fillStyle = bull ? GREEN : '#ff6a1a';
+  ctx.beginPath(); ctx.moveTo(-fw, 13); ctx.lineTo(0, 13 + fl); ctx.lineTo(fw, 13); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = bull ? '#deffef' : '#fff4b8';
+  ctx.beginPath(); ctx.moveTo(-fw * 0.45, 13); ctx.lineTo(0, 13 + fl * 0.58); ctx.lineTo(fw * 0.45, 13); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = bull ? 'rgba(25,240,160,0.55)' : 'rgba(255,90,20,0.55)';
+  ctx.beginPath(); ctx.moveTo(-2.4, 13); ctx.lineTo(Math.sin(time * 42) * 2.2, 13 + fl * 0.88); ctx.lineTo(2.4, 13); ctx.closePath(); ctx.fill();
+  // fins
+  ctx.fillStyle = '#d24b32';
+  ctx.beginPath(); ctx.moveTo(-8, 5); ctx.lineTo(-16, 16); ctx.lineTo(-7, 13); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(8, 5); ctx.lineTo(16, 16); ctx.lineTo(7, 13); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#8a2a1c';
+  ctx.beginPath(); ctx.moveTo(-8, 7); ctx.lineTo(-13.5, 14.5); ctx.lineTo(-7.4, 12.5); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(8, 7); ctx.lineTo(13.5, 14.5); ctx.lineTo(7.4, 12.5); ctx.closePath(); ctx.fill();
+  // body (~20% taller than the old 30px coin; width 20)
+  const bw = 20, top = -11, bot = 14;
+  const g = ctx.createLinearGradient(-bw / 2, 0, bw / 2, 0);
+  g.addColorStop(0, '#8b95ad'); g.addColorStop(0.32, '#f6f8ff'); g.addColorStop(0.7, '#cfd6ea'); g.addColorStop(1, '#5c657c');
+  ctx.fillStyle = g; rr(-bw / 2, top, bw, bot - top, 6); ctx.fill();
+  ctx.strokeStyle = '#3a4256'; ctx.lineWidth = 1.3; rr(-bw / 2, top, bw, bot - top, 6); ctx.stroke();
+  ctx.fillStyle = bull ? 'rgba(25,240,160,0.55)' : 'rgba(70,110,200,0.4)';
+  ctx.fillRect(-2.2, top + 7, 4.4, bot - top - 12);
+  // nose cone
+  ctx.fillStyle = '#e14b4b';
+  ctx.beginPath();
+  ctx.moveTo(-bw / 2 + 1.2, top + 2);
+  ctx.quadraticCurveTo(-bw / 2 + 2, top - 7, 0, top - 16);
+  ctx.quadraticCurveTo(bw / 2 - 2, top - 7, bw / 2 - 1.2, top + 2);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#8e1f1f'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.fillStyle = '#ff8f86';
+  ctx.beginPath(); ctx.moveTo(-3, top - 2); ctx.lineTo(0, top - 13); ctx.lineTo(1.6, top - 2); ctx.closePath(); ctx.fill();
+  // window
+  ctx.fillStyle = '#102838'; ctx.beginPath(); ctx.arc(0, -1.5, 5.4, 0, 6.283); ctx.fill();
+  ctx.fillStyle = bull ? '#9fffe0' : '#7fe8ff'; ctx.beginPath(); ctx.arc(0, -1.5, 4.3, 0, 6.283); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.75)'; ctx.beginPath(); ctx.arc(-1.6, -2.9, 1.5, 0, 6.283); ctx.fill();
+  ctx.strokeStyle = '#e8eefc'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(0, -1.5, 5.4, 0, 6.283); ctx.stroke();
+  if (G.shield) {
+    ctx.strokeStyle = CYAN; ctx.lineWidth = 2.5; ctx.globalAlpha = 0.7 + Math.sin(time * 10) * 0.3;
+    ctx.beginPath(); ctx.arc(0, 0, PR + 7, 0, 6.283); ctx.stroke(); ctx.globalAlpha = 1;
+  }
   ctx.restore();
 }
 function heart(x, y, s, on) {
@@ -888,9 +947,10 @@ function drawBet() {
     }
     const pb = { x: 20, y: 380, w: 320, h: 66 };
     ctx.fillStyle = 'rgba(15,22,40,0.7)'; rr(pb.x, pb.y, pb.w, pb.h, 12); ctx.fill();
-    text('Greens raise the multiplier, reds cut it. Starts at 1.00x.', W / 2, 400, 11, '#9fb3e8', 'center', 600, false);
-    text('1.00x returns your stake: ' + fmt(BET.stake) + '   ·   cap ' + M_CAP.toFixed(2) + 'x pays ' + fmt(Math.min(BET.stake * M_CAP, 1e9)), W / 2, 420, 11, '#cfd8ff', 'center', 700, false);
-    text('Payout = stake × final multiplier (0.00x loses the stake)', W / 2, 438, 11, '#7f93c9', 'center', 600, false);
+    text('Greens raise the multiplier, reds cut it hard. Starts at 1.00x.', W / 2, 396, 11, '#9fb3e8', 'center', 600, false);
+    text('Max 100x with 3 lives · 50x with 2 · 10x with 1  (auto cash-out)', W / 2, 412, 11, GOLD, 'center', 700, false);
+    text('1.00x returns ' + fmt(BET.stake) + '   ·   3-life 100x pays ' + fmt(Math.min(BET.stake * 100, 1e12)), W / 2, 428, 11, '#cfd8ff', 'center', 700, false);
+    text('Payout = stake × final multiplier (0.00x loses the stake)', W / 2, 442, 11, '#7f93c9', 'center', 600, false);
   }
   const pulse = 1 + Math.sin(time * 4) * 0.03;
   ctx.save(); ctx.translate(W / 2, 488); ctx.scale(pulse, pulse); ctx.translate(-W / 2, -488);
@@ -899,7 +959,7 @@ function drawBet() {
   ctx.restore();
   const mom = FEED.hasMomentum, mcol = !mom ? '#9fb3e8' : FEED.smoothed > 0.02 ? C_UP : FEED.smoothed < -0.02 ? C_DN : '#cfd8ff';
   text(FEED.coin + '  ' + fmtPrice(FEED.price) + (mom ? '  ' + fmtPct(FEED.smoothed) : '') + '   ·  change market', W / 2, 92, 11, mcol, 'center', 700, false);
-  text('+0.04x green · −0.40x red · +0.25x rug dodged · −0.003x/s drain', W / 2, 580, 10, '#6f82b8', 'center', 600, false);
+  text('green +0.035x and 0.5%  ·  red loses max(1.00x, 35%)  ·  close +0.005x', W / 2, 580, 10, '#6f82b8', 'center', 600, false);
   text('Stake leaves your bankroll when the round starts.', W / 2, 594, 10, '#6f82b8', 'center', 600, false);
   drawTicker(620);
 }
@@ -909,10 +969,18 @@ function drawHUD() {
   if (state !== 'over') drawTicker(state === 'play' && G.t > TIME_LIMIT - 30 ? 600 : 614);
   ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fillRect(0, 0, W, 3); ctx.fillStyle = G.t > TIME_LIMIT - 30 ? GOLD : GREEN; ctx.fillRect(0, 0, W * clamp(G.t / TIME_LIMIT, 0, 1), 3);
   if (state === 'play' && G.t > TIME_LIMIT - 30) text('MARKET CLOSES IN ' + Math.ceil(TIME_LIMIT - G.t) + 's', W / 2, 630, 12, GOLD, 'center', 800, true);
-  const rm = G.rm, mcol = rm >= 1.0 ? GREEN : rm >= 0.5 ? GOLD : RED;
-  text(rm.toFixed(2) + 'x', W / 2, 48, 38, mcol);
-  text(G.practice ? 'PRACTICE · NO STAKE' : 'PAYOUT ' + fmt(G.stake * rm), W / 2, 66, 12, G.practice ? '#8fa3d9' : GOLD, 'center', 800, false);
+  const cap = lifeCap(), crashing = (G.crashT || 0) > 0;
+  const shown = crashing ? lerp(G.rm, G.crashFrom, G.crashT / 0.6) : G.rm;
+  const mcol = crashing ? RED : (shown >= 1.0 ? GREEN : shown >= 0.5 ? GOLD : RED);
+  const mSize = crashing ? 38 + G.crashT * 14 : 38;
+  text(shown.toFixed(2) + 'x', W / 2, 48, mSize, mcol);
+  text(G.practice ? 'PRACTICE · NO STAKE' : 'PAYOUT ' + fmt(G.stake * shown), W / 2, 66, 12, G.practice ? '#8fa3d9' : GOLD, 'center', 800, false);
   for (let i = 0; i < 3; i++) heart(18 + i * 22, 24, 1.15, i < G.lives);
+  const capFlash = G.capFlash || 0, capUp = G.capUp || 0;
+  const capCol = capFlash > 0 ? RED : (capUp > 0 ? GOLD : '#cfd8ff');
+  const capShake = capFlash > 0 ? Math.sin(time * 40) * 3 * capFlash : 0;
+  const capSize = 11 + (capFlash > 0 ? capFlash * 5 : 0) + (capUp > 0 ? capUp * 3 : 0);
+  text('MAX ' + cap + 'x', 84 + capShake, 28, capSize, capCol, 'left', 800, true);
   if (G.shield) { ctx.fillStyle = CYAN; ctx.beginPath(); ctx.moveTo(18, 41); ctx.lineTo(28, 46); ctx.lineTo(18, 58); ctx.lineTo(8, 46); ctx.closePath(); ctx.fill(); }
   if (!G.practice) text('STAKE ' + fmt(G.stake), 12, 80, 11, '#8fa3d9', 'left', 700, false);
   const gf = gainF();
@@ -934,7 +1002,7 @@ function drawHUD() {
     ctx.fillStyle = 'rgba(255,59,92,' + (a * 0.12) + ')'; ctx.fillRect(0, 0, W, H);
   }
   if (G.bannerT > 0) { const k = G.bannerT / G.bannerD, s = 24 + Math.sin((1 - k) * Math.PI) * 6; ctx.globalAlpha = Math.min(1, k * 3);
-    text(G.banner, W / 2, 250, s, G.banner.startsWith('RUG') ? RED : GREEN); ctx.globalAlpha = 1; }
+    text(G.banner, W / 2, 250, s, G.banner.startsWith('RUG') || G.banner.startsWith('MAX') ? RED : GREEN); ctx.globalAlpha = 1; }
 }
 function drawFx() {
   ctx.globalCompositeOperation = 'lighter';
@@ -1128,12 +1196,12 @@ addEventListener('blur', () => { if (state === 'play') togglePause(); });
 
 // handy for automated tests
 window.__pd = {
-  get state() { return state; }, get G() { return G; }, PF, startRun, W, H, PY,
+  get state() { return state; }, get G() { return G; }, PF, startRun, W, H, PY, PR,
   skip(t) { G.t += t; }, setBest(v) { best = v; },
-  FEED, pRed, baseRed, setCoin, coinChipBoxes, feedApplyPrice, feedMock, feedGoOffline, LIVE_MARKER, PRO_MARKER, qof,
-  get bank() { return bank; }, BET, BL, CL, CASH_R, enterCoin, confirmCoin, enterBet, startRound, endRound, cashOut, cashPress, checkDay, switchIdentity, setStake, addMult, hash53, bankSave, bankLoad,
+  FEED, pRed, baseRed, setCoin, coinChipBoxes, feedApplyPrice, feedMock, feedGoOffline, LIVE_MARKER, PRO_MARKER, LIFE_MARKER, qof,
+  get bank() { return bank; }, BET, BL, CL, CASH_R, enterCoin, confirmCoin, enterBet, startRound, endRound, cashOut, cashPress, checkDay, switchIdentity, setStake, addMult, hit, lifeCap, redLoss, growth, hash53, bankSave, bankLoad,
   setClock(ms) { clockOffset = ms; }, msToReset, utcDay, fmt, bankKey,
-  consts: { START_BANK, BANK_CAP, M_START, M_CAP, M_GREEN, M_WHALE, M_RED, M_RUG, M_CLOSE, M_BULLSTART, M_DRAIN }
+  consts: { START_BANK, BANK_CAP, M_START, M_CAP, CAP_AT, M_GREEN, M_GREEN_PCT, M_WHALE, M_WHALE_PCT, M_RED_FLAT, M_RED_FRAC, M_RUG, M_RUG_PCT, M_CLOSE, M_BULLSTART, M_BULL_PCT, M_DRAIN }
 };
 
 initPlayFun();

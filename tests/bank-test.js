@@ -16,10 +16,10 @@ const BOT = (mode) => {
       let s = -Math.abs(x - G.px) * 0.015;
       for (const c of G.cands) {
         const dy = pd.PY - c.y; if (dy < -50 || dy > 330) continue;
-        const dx = Math.abs(c.x - x), wd = c.w / 2 + 15 * 0.78 + 7, green = c.type === 'g' || c.type === 'whale' || c.type === 'dia';
+        const dx = Math.abs(c.x - x), wd = c.w / 2 + (pd.PR || 17) * 0.78 + 7, green = c.type === 'g' || c.type === 'whale' || c.type === 'dia';
         if (!green) { if (dx < wd) s -= 400 * (1.2 - dy / 330); else if (dx < wd + 20) s -= 3; }
         else if (mode === 'full' && dx < 14) s += 6 * (1 - dy / 400);
-        else if (mode === 'dodger' && dx < wd) s -= 2;          // dodger also avoids touching greens
+        else if (mode === 'dodger' && green) { if (dx < wd) s -= 180 * (1.2 - dy / 330); else if (dx < wd + 18) s -= 10; }
       }
       if (s > bestS) { bestS = s; bestX = x; }
     }
@@ -40,13 +40,18 @@ const clickLogical = async (page, x, y) => {
   await page.mouse.click(r.l + x / 360 * r.w, r.t + y / 640 * r.h);
 };
 const S = (page, fn) => page.evaluate(fn);
+const freezeNoon = async (page) => page.evaluate(() => {
+  const now = Date.now();
+  const start = Math.floor(now / 86400000) * 86400000;
+  window.__pd.setClock(start + 12 * 3600 * 1000 - now);   // stay far from 00:00 UTC during long runs
+});
 (async () => {
   await new Promise(r => srv.listen(0, r)); const url = 'http://127.0.0.1:' + srv.address().port + '/';
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
 
   // ───────── A. phone: bankroll, betting UI, stake/payout math ─────────
   let { ctx, page } = await mk(browser, { tag: 'A' });
-  await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload(); await page.waitForTimeout(700);
+  await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload(); await page.waitForTimeout(700); await freezeNoon(page);
   let st = await S(page, () => ({ bal: window.__pd.bank.bal, id: window.__pd.bank.id, day: window.__pd.bank.day, st: window.__pd.state, reset: window.__pd.msToReset() }));
   ok('new player starts with 1000 points', st.bal === 1000, st);
   ok('anonymous local id used without SDK', /^anon-/.test(st.id), st.id);
@@ -124,7 +129,7 @@ const S = (page, fn) => page.evaluate(fn);
   fl = await S(page, () => ({ st: window.__pd.state, coin: window.__pd.FEED.coin }));
   ok('after continue, betting opens on the new coin', fl.st === 'bet' && fl.coin === 'ETH', fl);
   await S(page, () => { window.__pd.setStake(100); window.__pd.startRound(); window.__pd.G.rm = 1.1; window.__pd.endRound('cash'); });
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(700);
   fl = await openCoin();
   ok('third round also starts on the coin select', fl.st === 'coin' && fl.coin === 'ETH', fl);
   await continueCoin();
@@ -142,17 +147,60 @@ const S = (page, fn) => page.evaluate(fn);
   r = await round(333, 1.27);      ok('333 at 1.27x → floor(422.91)=422', r.payout === 422 && r.bal === 980 - 333 + 422, r);
   r = await round(200, 0);         ok('0.00x loses the stake', r.payout === 0 && r.net === -200, r);
   const b3 = r.bal;
-  // cap: reach 6x via addMult → auto cash-out reason max
-  await S(page, () => window.__pd.enterBet()); await page.evaluate(() => window.__pd.setStake(100)); await page.evaluate(() => window.__pd.startRound());
-  await page.evaluate(() => { window.__pd.G.rm = 5.95; window.__pd.addMult(0.2, 100, 100, '#fff', 'T'); });
-  st = await S(page, () => ({ st: window.__pd.state, reason: window.__pd.G.reason, final: window.__pd.G.final, payout: window.__pd.G.payout, bal: window.__pd.bank.bal }));
-  ok('multiplier caps at 6.00x and auto-cashes out', st.st === 'over' && st.reason === 'max' && st.final === 6 && st.payout === 600 && st.bal === b3 - 100 + 600, st);
-  // reds subtract: a red hit lowers the multiplier by 0.40
+  const runToCap = async (lives, startRm, expectCap) => {
+    await S(page, () => window.__pd.enterBet()); await page.evaluate(() => window.__pd.setStake(100)); await page.evaluate(() => window.__pd.startRound());
+    return page.evaluate(({ lives, startRm }) => {
+      const G = window.__pd.G; G.lives = lives; G.rm = startRm; window.__pd.addMult(1, 100, 100, '#fff', 'T');
+      return { st: window.__pd.state, reason: G.reason, final: G.final, payout: G.payout, lives: G.lives, cap: window.__pd.lifeCap(lives) };
+    }, { lives, startRm });
+  };
+  st = await runToCap(3, 99.5, 100);
+  ok('3 lives: multiplier caps at 100x and auto-cashes out', st.st === 'over' && st.reason === 'max' && st.final === 100 && st.payout === 10000 && st.cap === 100, st);
+  ok('100x payout credited', (await S(page, () => window.__pd.bank.bal)) === b3 - 100 + 10000);
+  st = await runToCap(2, 49.5, 50);
+  ok('2 lives: multiplier caps at 50x and auto-cashes out', st.st === 'over' && st.reason === 'max' && st.final === 50 && st.payout === 5000, st);
+  st = await runToCap(1, 9.5, 10);
+  ok('1 life: multiplier caps at 10x and auto-cashes out', st.st === 'over' && st.reason === 'max' && st.final === 10 && st.payout === 1000, st);
+
+  // red penalty: max(1.00x, 35% of current), plus a heart
   await S(page, () => window.__pd.enterBet()); await page.evaluate(() => window.__pd.startRound());
-  const red = await page.evaluate(() => { const G = window.__pd.G; G.rm = 1.2; const c = { type: 'r', x: G.px, y: window.__pd.PY, w: 26, h: 40, passed: false, near: false, seed: 0 }; G.cands.push(c); return G.rm; });
-  await page.waitForTimeout(400);
-  const afterRed = await S(page, () => ({ rm: window.__pd.G.rm, lives: window.__pd.G.lives, st: window.__pd.state }));
-  ok('red candle: −0.40x and a heart', afterRed.lives === 2 && Math.abs(afterRed.rm - (1.2 - 0.40)) < 0.05, afterRed);
+  await page.waitForTimeout(900);
+  const afterRed = await page.evaluate(() => {
+    const G = window.__pd.G; G.rm = 1.2; G.lives = 3; G.bannerT = 0;
+    window.__pd.hit({ type: 'r', x: G.px, y: window.__pd.PY, w: 26, h: 40, passed: false, near: false, seed: 0, dead: false });
+    return { rm: +G.rm.toFixed(4), lives: G.lives, st: window.__pd.state, crash: G.crashT, loss: window.__pd.redLoss(1.2) };
+  });
+  ok('red candle: loses max(1.00x, 35%) and a heart (1.2 → 0.2, 2 lives)', afterRed.lives === 2 && Math.abs(afterRed.rm - 0.2) < 0.05 && afterRed.loss === 1 && afterRed.st === 'play', afterRed);
+  await page.waitForTimeout(180);
+  await page.screenshot({ path: path.join(shots, 'rocket-red-hit.png') });
+  await S(page, () => window.__pd.endRound('cash'));
+
+  // high-mult red, then the life-loss cap clamp (80x at 3 lives → −28x = 52, clamp to 50, stay in play)
+  await S(page, () => window.__pd.enterBet()); await page.evaluate(() => { window.__pd.setStake(100); window.__pd.startRound(); });
+  const clamped = await page.evaluate(() => {
+    const G = window.__pd.G; G.rm = 80; G.lives = 3;
+    window.__pd.hit({ type: 'r', x: G.px, y: window.__pd.PY, w: 26, h: 40, passed: false, near: false, seed: 0, dead: false });
+    return { rm: +G.rm.toFixed(4), lives: G.lives, st: window.__pd.state, cap: window.__pd.lifeCap(), flash: G.capFlash, reason: G.reason };
+  });
+  ok('life-loss clamp: 80x at 3 lives becomes 50x (not a max cash-out)', clamped.lives === 2 && clamped.cap === 50 && Math.abs(clamped.rm - 50) < 0.02 && clamped.st === 'play' && clamped.flash > 0, clamped);
+
+  const restored = await page.evaluate(() => {
+    const G = window.__pd.G; const rm = G.rm, before = window.__pd.lifeCap();
+    G.lives++; const after = window.__pd.lifeCap();
+    return { rm, rmAfter: G.rm, before, after, lives: G.lives };
+  });
+  ok('restoring a life raises the cap again without changing the multiplier', restored.lives === 3 && restored.before === 50 && restored.after === 100 && Math.abs(restored.rm - restored.rmAfter) < 1e-9, restored);
+  await S(page, () => window.__pd.endRound('cash'));
+
+  const midRed = await (async () => {
+    await S(page, () => { window.__pd.enterBet(); window.__pd.setStake(50); window.__pd.startRound(); });
+    return page.evaluate(() => {
+      const G = window.__pd.G; G.lives = 3; G.rm = 10;
+      window.__pd.hit({ type: 'r', x: G.px, y: window.__pd.PY, w: 26, h: 40, passed: false, near: false, seed: 0, dead: false });
+      return { rm: +G.rm.toFixed(4), lives: G.lives, cap: window.__pd.lifeCap() };
+    });
+  })();
+  ok('red at 10x with 3 lives loses 3.50x (35%), no cap clamp', midRed.lives === 2 && midRed.cap === 50 && Math.abs(midRed.rm - 6.5) < 0.05, midRed);
   await S(page, () => window.__pd.endRound('cash'));
 
   // ───────── B. bust state + practice ─────────
@@ -172,14 +220,14 @@ const S = (page, fn) => page.evaluate(fn);
   ok('practice never changes the balance', st.bal === 0 && st.payout === 0, st);
 
   // ───────── C. daily reset (mock the clock) ─────────
-  await page.evaluate(() => window.__pd.setClock(window.__pd.msToReset() - 3000));   // 3 s before 00:00 UTC
+  await page.evaluate(() => { const now = Date.now(); const next = Math.ceil((now + 1) / 86400000) * 86400000; window.__pd.setClock(next - 3000 - now); });   // 3 s before 00:00 UTC
   const pre = await S(page, () => ({ bal: window.__pd.bank.bal, day: window.__pd.bank.day, rem: window.__pd.msToReset() }));
   ok('3 s before reset: still busted, timer ≈3s', pre.bal === 0 && pre.rem <= 3000 && pre.rem > 0, pre);
   await page.waitForTimeout(3600);
   const post = await S(page, () => ({ bal: window.__pd.bank.bal, day: window.__pd.bank.day, peak: window.__pd.bank.peak, rem: window.__pd.msToReset(), forfeit: window.__pd.bank.forfeit }));
   ok('after 00:00 UTC the bankroll resets to 1000', post.bal === 1000 && post.day !== pre.day && post.peak === 0, { pre, post });
   ok('reset timer restarts near 24h', post.rem > 80000000, post.rem);
-  await page.evaluate(() => window.__pd.setClock(0));
+  await page.evaluate(() => window.__pd.setClock(0));   // back to the real clock
 
   // ───────── D. checksum / tamper ─────────
   await S(page, () => { localStorage.clear(); }); await page.reload(); await page.waitForTimeout(400);
@@ -227,6 +275,8 @@ const S = (page, fn) => page.evaluate(fn);
       await page.evaluate(() => { window.__pd.setStake(100); window.__pd.startRound(); });
       await page.waitForTimeout(1800);
       await page.screenshot({ path: path.join(shots, 'pro-3-play-' + sc.n + '.png') });
+      await page.screenshot({ path: path.join(shots, 'rocket-play-' + sc.n + '.png') });
+      if (sc.n === 'phone') await page.screenshot({ path: path.join(shots, 'rocket-hud-cap.png') });
       if (sc.n === 'desktop') await page.screenshot({ path: path.join(shots, 'wager-9-play-desktop.png') });
     }
     await ctx.close();
@@ -235,7 +285,7 @@ const S = (page, fn) => page.evaluate(fn);
 
   const botRun = async (mode, maxMs) => {
     const c = await mk(browser, { tag: 'bot-' + mode }); const p = c.page;
-    await p.goto(url); await p.evaluate(() => localStorage.clear()); await p.reload(); await p.waitForTimeout(500);
+    await p.goto(url); await p.evaluate(() => localStorage.clear()); await p.reload(); await p.waitForTimeout(500); await freezeNoon(p);
     await p.evaluate(() => { window.__pd.enterBet(); window.__pd.setStake(100); window.__pd.startRound(); });
     await p.evaluate(`(${BOT})('${mode}')`);
     const t0 = Date.now(); let last = null;
@@ -244,9 +294,9 @@ const S = (page, fn) => page.evaluate(fn);
   };
   const [idle, dodger, full] = await Promise.all([botRun('idle', 100000), botRun('dodger', 70000), botRun('full', 110000)]);
   console.log('BOTS', JSON.stringify({ idle, dodger, full }));
-  ok('idle player goes nowhere (stays well under the 6.00x cap, ends <1.5x)', idle.rm < 1.5, idle);
-  ok('weak dodge bot earns less than the full bot (skill is rewarded)', dodger.rm < full.rm || full.rm >= 6, dodger);
-  ok('a perfect bot can profit (>1.00x, usually hits the 6.00x cap)', full.rm > 1.0, full);
+  ok('idle player loses (dies below 1.00x)', idle.st === 'over' && idle.rm < 1, idle);
+  ok('weak dodge bot is around break-even or below', dodger.rm <= 2 && dodger.rm < full.rm, dodger);
+  ok('a skilled bot can win big (well above 1x)', full.rm >= 5, full);
 
   const failed = checks.filter(c => !c.pass);
   const report = { checks, failed: failed.length, errors, lay, bots: { idle, dodger, full } };
