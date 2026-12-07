@@ -88,6 +88,31 @@ You fly a small rocket (body, nose cone, fins, window, and a flickering exhaust 
 
 The background chart (when ticks are in) draws a short OHLC history with a faint price grid, right-hand axis labels, and a dashed current-price line. Copy still does not pitch tokens as investments or profit.
 
+## Liquidation candles (`LIQ-CANDLES-v1`)
+A **liquidation candle** is a new hazard, distinct from the existing 100x red trap (that trap only zeroes the multiplier and costs one life). Touching a liquidation candle ends the round at once: all three lives are lost, the multiplier is set to 0, the payout is 0, and the full stake is lost. The pack still tears open and you still get a score card — it is always REKT-styled, carries a **LIQUIDATED** badge, and records the cause (`reason: liq`).
+
+**The diamond shield does not block it**, and neither does the short invuln after a normal hit. Cashing out before contact still keeps the winnings.
+
+**Look and telegraph.** Black-and-red body, a skull, a pulsing crimson glow, and a **LIQ** tag. A column warning (skull, LIQ label, downward chevrons, pulsing red shaft) appears at the top of its column **0.70–1.00s** before the candle itself. After it appears, travel time down to the rocket is at least **0.95s** at the current fall speed, so there is always a fair reaction window. At 4x and above it may drift slightly toward the rocket (capped at 40px, under one column) — noticeable at high multipliers, still beatable.
+
+**Fair spawn.** It is never placed in the only escape lane of a rug wall, and never in the 100x cage path. If a pending warning's column becomes a rug escape lane while the telegraph is up, the spawn is cancelled. At most one live liquidation candle (plus one pending warning). Grace period: no liquidation can be armed in the first **6s** of a round.
+
+**Spawn rate** (per normal row, after the grace period, and never while a live liq or warning is already out, or inside the 2.7s cooldown):
+
+`p = 0.22 × timeFactor × greedFactor × fallFactor`, clamped to 45%.
+
+- `timeFactor` = 0.50 + 0.50 × clamp((t − 6) / 28, 0, 1) — ramps in over the next 28 seconds.
+- `greedFactor` = 0.60 + 0.80 × clamp((multiplier − 1) / 4, 0, 1) — hanging around at 3–5x is riskier than cashing early.
+- `fallFactor` = 1 + 0.40 × max(0, −momentum) — a falling live price raises the chance slightly (0 when the feed is offline).
+
+**Measured balance** (fast simulated rounds, stake 100 pts; "loss" = payout < stake; recorded in `tests/liq-test.js`):
+
+- **Typical human** (250ms reaction delay, imperfect aim, cashes at a target drawn uniformly from 1.5x–5x): **320 rounds**, loss rate **54.4%** (win 45.6%), liquidated in 23.1%, average return **1.229×** the stake. Target band is 45–55% losses.
+- **Idle** (never moves, never cashes): **120 rounds**, loss rate **100.0%**, liquidated in 65.8%, average return **0×**.
+- **Skilled** (tight aim, short delay, plays for a big multiplier / the 100x cap): **140 rounds**, win rate **58.6%** (loss 41.4%), still liquidated in 27.9%, average return **3.089×** the stake.
+
+Copy rule still holds: points only; never pitch tokens as profit or an investment.
+
 ## Score-card packs & collection (`CARD-PACKS-v1`)
 Every round ends on a sealed foil pack themed to the coin you played (BTC gold, ETH indigo, SOL violet/green). Tear it open to reveal that round's **score card**.
 
@@ -139,7 +164,7 @@ Balance lives in a checksummed localStorage blob. A hand-edited blob fails the c
 2. On play.fun, create the game with that URL (portrait, platform `web`) and the limits above.
 3. Put your **public creator API key** in `<meta name="x-ogp-key">` in `index.html` (or `PLAYFUN_API_KEY` in `config.js`). Never a secret key.
 4. Put the **Game UUID** in `PLAYFUN_GAME_ID` in `config.js` (or rely on `?gameId=` in the iframe URL).
-5. Push; wait 1–3 min for Pages; `curl -sL https://carswell585.github.io/rekt-rocket/ | grep CARD-PACKS-v1`.
+5. Push; wait 1–3 min for Pages; `curl -sL https://carswell585.github.io/rekt-rocket/ | grep LIQ-CANDLES-v1`.
 
 The game pauses on the SDK's `GamePause`/`GameResume` events. If the SDK fails to load, the game stays fully playable.
 
@@ -147,6 +172,6 @@ Layout follows the play.fun iframe rules: full-height flex column, `#main` is th
 appears when the URL has `?inDashboard=true` (clears play.fun's header), SDK `--ogp-safe-top-inset` is honoured, no `position:fixed`.
 
 ## Tests
-`tests/bank-test.js` (Playwright): the bankroll suite (stake UI, payout math, life caps, red penalty, bust/practice, daily reset, checksum, SDK deltas, bots, coin-select flow), leveraged-candle rates, 100x rarity over many simulated rounds, 100x cage geometry (200+ generated zig-zag cages, all reachable at the current speed), the multiplier speed curve and drop easing, reward and trap/liquidation math, the shield on traps, 393×852 / 1280×800 layout, and zero console errors. `tests/feed-test.js` covers the live price mapping. `tests/cards-test.js` covers the packs: OPEN/CLOSE capture with a mocked feed (live and offline), every stat drawn on the card, determinism and 50-round pixel-hash uniqueness, rarity mapping, tear by drag/hold/button/keyboard, skip, collection save/sort/cap/protected/export/import/tamper, PNG export and share, SDK queueing and modal pause, and the phone/desktop card screenshots. Screenshots go to `screenshots-review/` (git-ignored).
+`tests/bank-test.js` (Playwright): the bankroll suite (stake UI, payout math, life caps, red penalty, bust/practice, daily reset, checksum, SDK deltas, bots, coin-select flow), leveraged-candle rates, 100x rarity over many simulated rounds, 100x cage geometry (200+ generated zig-zag cages, all reachable at the current speed), the multiplier speed curve and drop easing, reward and trap/liquidation math, the shield on traps, 393×852 / 1280×800 layout, and zero console errors. `tests/feed-test.js` covers the live price mapping. `tests/liq-test.js` covers liquidation candles (instant wipe, shield/invuln do not block, cash-out-before-contact, telegraph and fair-spawn guarantees, rug/cage escape lanes, bot calibration, and the phone/desktop screenshots). `tests/cards-test.js` covers the packs: OPEN/CLOSE capture with a mocked feed (live and offline), every stat drawn on the card, determinism and 50-round pixel-hash uniqueness, rarity mapping, tear by drag/hold/button/keyboard, skip, collection save/sort/cap/protected/export/import/tamper, PNG export and share, SDK queueing and modal pause, and the phone/desktop card screenshots. Screenshots go to `screenshots-review/` (git-ignored).
 
 Copy rule: points only; never pitch tokens as profit or an investment.

@@ -14,7 +14,7 @@ const RARITY = {
 };
 const RANKS = ['common', 'rare', 'epic', 'legendary', 'mythic'];
 const COIN_COL = { BTC: '#f7931a', ETH: '#8c9eff', SOL: '#19f0a0' };
-const RESULT = { cash: 'CASHED OUT', dead: 'RUGGED', max: '100X CAP', closed: 'MKT CLOSE' };
+const RESULT = { cash: 'CASHED OUT', dead: 'RUGGED', max: '100X CAP', closed: 'MKT CLOSE', liq: 'LIQUIDATED' };
 
 /* ───────── hashing + seeded randomness ───────── */
 function hash53(str, seed) {
@@ -38,14 +38,14 @@ function mixHue(a, b, t) { const d = ((b - a + 540) % 360) - 180; return (a + d 
 const NUM_KEYS = ['stake', 'final', 'payout', 'net', 'balAfter', 'peak', 'time', 'caught', 'bestStreak', 'redsHit', 'trapsDodged', 'trapsHit', 'lev3', 'lev10', 'lev100', 'rugs', 'bulls', 'lives', 'maxSpeed', 'liq', 'dias', 'shieldSaves'];
 function normStats(s) {
   const o = { coin: ['BTC', 'ETH', 'SOL'].includes(s.coin) ? s.coin : 'BTC', ts: +s.ts || 0, practice: !!s.practice, rolled: !!s.rolled,
-    reason: ['cash', 'dead', 'closed', 'max'].includes(s.reason) ? s.reason : 'closed', src: s.src === 'live' ? 'live' : 'offline',
+    reason: ['cash', 'dead', 'closed', 'max', 'liq'].includes(s.reason) ? s.reason : 'closed', src: s.src === 'live' ? 'live' : 'offline',
     open: s.open > 0 ? +s.open : null, close: s.close > 0 ? +s.close : null, pid: String(s.pid || '------').slice(0, 8) };
   for (const k of NUM_KEYS) o[k] = isFinite(+s[k]) ? +s[k] : 0;
   o.pricePct = (o.open != null && o.close != null) ? (o.close - o.open) / o.open * 100 : null;
   if (!o.maxSpeed) o.maxSpeed = 1;
   return o;
 }
-const isRekt = (s) => s.liq > 0 || s.final < 0.5 || (s.reason === 'dead' && s.final < 1);
+const isRekt = (s) => s.reason === 'liq' || s.liq > 0 || s.final < 0.5 || (s.reason === 'dead' && s.final < 1);
 function rarityOf(s) {
   if (s.reason === 'max' || s.lev100 > 0 || s.final >= 100) return 'mythic';
   if (s.final >= 25 || s.peak >= 50) return 'legendary';
@@ -57,7 +57,7 @@ function badgesOf(s) {
   const b = [], rekt = isRekt(s);
   if (s.reason === 'max') b.push(['100X CAP', '#ff5de6']);
   if (s.lev100 > 0) b.push(['100X HUNTER', '#ffd24a']);
-  if (s.liq > 0) b.push(['LIQUIDATED', '#ff3b5c']);
+  if (s.reason === 'liq' || s.liq > 0) b.push(['LIQUIDATED', '#ff3b5c']);
   else if (rekt) b.push(['REKT', '#ff3b5c']);
   if (s.dias > 0 || s.shieldSaves > 0) b.push(['DIAMOND HANDS', '#5be7ff']);
   if (s.bulls > 0) b.push(['BULL RIDER', '#19f0a0']);
@@ -392,7 +392,7 @@ function drawStats(ctx, card, P, y0) {
     [['PEAK', fmtMult(s.peak), '#ffd24a'], ['SURVIVED', fmtTime(s.time)], ['GREENS', fmtInt(s.caught), '#26e0a4'], ['BEST STREAK', fmtInt(s.bestStreak)]],
     [['REDS HIT', fmtInt(s.redsHit), s.redsHit ? '#ff7b8a' : null], ['TRAPS DODGED', fmtInt(s.trapsDodged), '#9fe8ff'], ['TRAPS HIT', fmtInt(s.trapsHit), s.trapsHit ? '#ff5c70' : null], ['RUGS DODGED', fmtInt(s.rugs)]],
     [['3x GRABS', fmtInt(s.lev3), s.lev3 ? '#7dffa8' : null], ['10x GRABS', fmtInt(s.lev10), s.lev10 ? '#7dffa8' : null], ['100x GRABS', fmtInt(s.lev100), s.lev100 ? '#ffd24a' : null], ['BULL RUNS', fmtInt(s.bulls), s.bulls ? '#26e0a4' : null]],
-    [['LIVES LEFT', s.lives + ' / 3', s.lives ? '#ff7aa2' : '#ff5c70'], ['MAX SPEED', s.maxSpeed.toFixed(1) + 'x', s.maxSpeed >= 1.5 ? '#ff9a5c' : null], ['BALANCE', s.practice ? '--' : fmtInt(s.balAfter), '#ffd24a'], ['RESULT', res, s.reason === 'max' ? '#ff9af0' : s.reason === 'dead' ? '#ff7b8a' : '#8dffd2']]
+    [['LIVES LEFT', s.lives + ' / 3', s.lives ? '#ff7aa2' : '#ff5c70'], ['MAX SPEED', s.maxSpeed.toFixed(1) + 'x', s.maxSpeed >= 1.5 ? '#ff9a5c' : null], ['BALANCE', s.practice ? '--' : fmtInt(s.balAfter), '#ffd24a'], ['RESULT', res, s.reason === 'max' ? '#ff9af0' : (s.reason === 'dead' || s.reason === 'liq') ? '#ff7b8a' : '#8dffd2']]
   ];
   rows.forEach((row, ri) => row.forEach((c, ci) => {
     const x = x0 + ci * cw, y = y0 + ri * ch;

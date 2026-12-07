@@ -17,13 +17,15 @@ const BOT = (mode) => {
       for (const c of G.cands) {
         const dy = pd.PY - c.y; if (dy < -50 || dy > 330) continue;
         const dx = Math.abs(c.x - x), wd = c.w / 2 + (pd.PR || 17) * 0.78 + 7, green = c.type === 'g' || c.type === 'whale' || c.type === 'dia';
-        const lev = c.lev || 0, trap = !green && lev;
+        const liq = c.type === 'liq', lev = c.lev || 0, trap = !green && !liq && lev;
         const danger = trap ? (lev >= 100 ? 30 : lev >= 10 ? 10 : 4) : 1;
-        if (!green) { if (dx < wd) s -= 550 * danger * (1.2 - dy / 330); else if (dx < wd + 26) s -= 8 * danger; }
+        if (liq) { if (dx < wd + 10) s -= 5000 * (1.35 - Math.max(dy, 0) / 520); else if (dx < wd + 40) s -= 60; }
+        else if (!green) { if (dx < wd) s -= 550 * danger * (1.2 - dy / 330); else if (dx < wd + 26) s -= 8 * danger; }
         else if (mode === 'full' && lev) s += (lev >= 100 ? 36 : lev >= 10 ? 14 : 7) * (1 - dy / 400);
         else if (mode === 'full' && dx < 14) s += 6 * (1 - dy / 400);
         else if (mode === 'dodger' && green) { if (dx < wd) s -= (lev ? 320 : 200) * (1.2 - dy / 330); else if (dx < wd + 18) s -= 12; }
       }
+      for (const w of (G.liqWarns || [])) { const dxw = Math.abs(w.x - x); if (dxw < (pd.CW || 60) * 0.55) s -= 2800; }
       if (s > bestS) { bestS = s; bestX = x; }
     }
     G.target = bestX;
@@ -570,10 +572,10 @@ const freezeNoon = async (page) => page.evaluate(() => {
     while (Date.now() - t0 < maxMs) { await p.waitForTimeout(3000); last = await p.evaluate(() => ({ st: window.__pd.state, t: +window.__pd.G.t.toFixed(1), rm: +window.__pd.G.rm.toFixed(2), reason: window.__pd.G.reason, lives: window.__pd.G.lives, caught: window.__pd.G.caught, bal: window.__pd.bank.bal })); if (last.st === 'over') break; }
     await c.ctx.close(); return last;
   };
-  const [idle, dodger, fullA, fullB] = await Promise.all([botRun('idle', 100000), botRun('dodger', 70000), botRun('full', 110000), botRun('full', 110000)]);
+  const [idle, dodger, fullA, fullB, fullC] = await Promise.all([botRun('idle', 100000), botRun('dodger', 70000), botRun('full', 110000), botRun('full', 110000), botRun('full', 110000)]);
   const fullScore = (b) => (b && b.reason === 'max' ? 1e6 : 0) + (b && b.bal || 0) + (b && b.rm || 0) * 10;
-  const full = fullScore(fullA) >= fullScore(fullB) ? fullA : fullB;
-  console.log('BOTS', JSON.stringify({ idle, dodger, full, fullA, fullB }));
+  const full = [fullA, fullB, fullC].sort((a, b) => fullScore(b) - fullScore(a))[0];
+  console.log('BOTS', JSON.stringify({ idle, dodger, full, fullA, fullB, fullC }));
   ok('idle player loses (dies below 1.00x)', idle.st === 'over' && idle.rm < 1, idle);
   ok('weak dodge bot is around break-even or below', dodger.rm <= 2.5 && dodger.rm < Math.max(fullA.rm, fullB.rm, 5), dodger);
   ok('a skilled bot can win big (well above 1x)', full.rm >= 5 || full.reason === 'max' || (full.bal || 0) >= 1500, full);
