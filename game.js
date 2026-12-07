@@ -29,6 +29,17 @@ const LEV_P10 = 0.028;        // per row after 12s, 10x green (uncommon, flanked
 const LEV_PTRAP = 0.07;       // per normal row, red trap (shifted by live momentum)
 const LEV_TRAP_MIX = [3, 3, 3, 3, 3, 3, 3, 10, 10, 100];  // 70% 3x, 20% 10x, 10% 100x
 const PATH_PAD = 20;          // extra px beyond 2×PR for a cage/10x lane to count as reachable
+const LAT_PAD = 24;           // extra px of lateral travel required between zig-zag cage rows
+const LAT_BASE = 620;         // keyboard lateral speed at 1.00× game speed, px/s
+const MOVE_BOOST_K = 0.70;    // rocket move boost = 1 + K×(speedF−1)
+const SPEED_KNEE = 10;        // multiplier at or below this: original speed
+const SPEED_MAX = 1.90;       // speed factor at 100x
+const SPEED_EASE_DOWN = 1.0;  // seconds time-constant when the multiplier drops
+const SPEED_EASE_UP = 0.35;   // faster ease-in after a gain
+const LEV_P100 = 0.30;        // per-round chance a 100x cage is even allowed
+const LEV100_T0 = 45, LEV100_TSPAN = 45;  // only after a random time in 45–90s
+const LEV100_RM = 8, LEV100_STREAK = 12;  // need rm≥8 or streak≥12
+const CAGE_ROWS = 5, CAGE_FALL = 1.22, CAGE_GAP_W = 2, CAGE_RED_W = 22;
 const BANK_SALT = 'pd1|candles|';
 const LS_COIN = 'pumpdodge_coin_v1';
 const WAGER_MARKER = 'WAGER-BANK-v1';
@@ -36,7 +47,8 @@ const LIVE_MARKER = 'LIVE-TICKER-CB-v1';
 const PRO_MARKER = 'PRO-CANDLES-v1';
 const LIFE_MARKER = 'LIFE-ROCKET-v1';
 const LEV_MARKER = 'LEV-CANDLES-v1';
-const REKT_MARKER = 'REKT-ROCKET-v1';   // Pages deploy marker — also in index.html
+const REKT_MARKER = 'REKT-ROCKET-v1';
+const SPEED_MARKER = 'SPEED-100X-v1';   // Pages deploy marker — also in index.html
 const C_UP = '#26a69a', C_DN = '#ef5350', C_WHALE = '#e8b923', C_DIA = '#26c6da';  // TradingView-style candle colors
 const COIN_ORDER = ['BTC', 'ETH', 'SOL'];
 const COINS = {
@@ -455,16 +467,47 @@ let G = null, overT = 0, newBest = false, time = 0;
 const bg = { grid: 0, ghosts: [], stars: [] };
 for (let i = 0; i < 10; i++) bg.ghosts.push({ x: rand(0, W), y: rand(0, H), h: rand(14, 42), w: rand(6, 12), wickUp: rand(4, 18), wickDn: rand(4, 18), up: Math.random() < 0.55, v: rand(0.25, 0.6) });
 for (let i = 0; i < 50; i++) bg.stars.push({ x: rand(0, W), y: rand(0, H), r: rand(0.4, 1.4), v: rand(8, 28) });
+const bgStreaks = [];
+for (let i = 0; i < 18; i++) bgStreaks.push({ x: rand(0, W), y: rand(0, H), len: rand(22, 56), v: rand(1.15, 1.85), a: rand(0.1, 0.22) });
 
 function newGame() {
   return { t: 0, score: 0, lives: 3, streak: 0, bestStreak: 0, shield: false, invuln: 0, bull: 0, bullNext: 25, bullCount: 0,
     cands: [], parts: [], texts: [], shake: 0, flash: 0, flashCol: '#fff', spawnT: 0.6, rugT: 17, rugWarn: 0, rugGap: 2, gapCol: 2,
-    px: W / 2, vx: 0, target: W / 2, hist: [100], histT: 0, rm: M_START, peakM: M_START, stake: 0, practice: false, reason: '', day: utcDay(), cashArm: 0, final: 1, payout: 0, net: 0, caught: 0, dodged: 0, rugs: 0, hitstop: 0, combo: 0, banner: '', bannerT: 0, rugPending: false, capFlash: 0, capUp: 0, crashT: 0, crashFrom: M_START, lev100: false, lev100At: 30 + Math.random() * 30, trapCD: 0, cageUntil: 0 };
+    px: W / 2, vx: 0, target: W / 2, hist: [100], histT: 0, rm: M_START, peakM: M_START, stake: 0, practice: false, reason: '', day: utcDay(), cashArm: 0, final: 1, payout: 0, net: 0, caught: 0, dodged: 0, rugs: 0, hitstop: 0, combo: 0, banner: '', bannerT: 0, rugPending: false, capFlash: 0, capUp: 0, crashT: 0, crashFrom: M_START, crashDur: 0, speedF: 1, lev100: false, lev100Ok: Math.random() < LEV_P100, lev100At: LEV100_T0 + Math.random() * LEV100_TSPAN, trapCD: 0, cageUntil: 0 };
 }
 G = newGame();
 const level = () => Math.floor(G.t / 12);
-const speed = () => Math.min(630, 250 + G.t * 2.3) + (G.bull > 0 ? 70 : 0);
-const rowInterval = () => Math.max(0.27, 0.8 - G.t * 0.0045);
+function speedTarget(rm) {
+  rm = rm == null ? (G && G.rm) || 0 : rm;
+  if (!(rm > SPEED_KNEE)) return 1;
+  const t = clamp((rm - SPEED_KNEE) / (M_CAP - SPEED_KNEE), 0, 1);
+  return 1 + (SPEED_MAX - 1) * Math.pow(t, 1.25);
+}
+function tickSpeedF(dt) {
+  if (!G) return 1;
+  const tgt = speedTarget(G.rm);
+  const cur = G.speedF == null ? 1 : G.speedF;
+  if (Math.abs(tgt - cur) < 1e-6) { G.speedF = tgt; return tgt; }
+  const tau = tgt < cur ? SPEED_EASE_DOWN : SPEED_EASE_UP;
+  const k = 1 - Math.exp(-Math.max(0, dt) / Math.max(1e-4, tau));
+  G.speedF = cur + (tgt - cur) * k;
+  return G.speedF;
+}
+function speedMult() { return (G && G.speedF) || 1; }
+function moveBoost() { return 1 + (speedMult() - 1) * MOVE_BOOST_K; }
+function latSpeed() { return LAT_BASE * moveBoost(); }
+function baseFall() { return Math.min(630, 250 + ((G && G.t) || 0) * 2.3) + (G && G.bull > 0 ? 70 : 0); }
+const speed = () => baseFall() * speedMult();
+const rowInterval = () => Math.max(0.27, 0.8 - G.t * 0.0045) / Math.max(0.5, speedMult());
+function planFallSpeed() { return baseFall() * Math.max(speedMult(), speedTarget(G && G.rm)); }
+function cageRowDy() {
+  const vFall = planFallSpeed() * CAGE_FALL;
+  return Math.max(84, Math.ceil((CW + LAT_PAD) / Math.max(80, latSpeed()) * vFall));
+}
+function lev100Ready() {
+  return !!(G && !G.lev100 && G.lev100Ok && G.t >= (G.lev100At || LEV100_T0) && (G.rm >= LEV100_RM || G.streak >= LEV100_STREAK)
+    && !(G.rugWarn > 0 || G.rugPending || G.rugT < 3.5));
+}
 const baseRed = () => clamp(0.28 + (G ? G.t : 0) * 0.0028, 0.28, 0.62);
 function pRed() {
   if (!FEED.live || FEED.offline || !FEED.hasMomentum) return baseRed();
@@ -562,33 +605,99 @@ function addCand(type, x, y, extra) {
 }
 function pickTrapLev() { return LEV_TRAP_MIX[ri(0, LEV_TRAP_MIX.length - 1)]; }
 
-// 100x green inside a 3-row red cage. Always a 2-col lane wider than the rocket + margin,
-// never during a rug, at most once per round after lev100At (30–60s).
+// 100x green inside a 5-row zig-zag red cage. The 2-col lane shifts by exactly one
+// column between rows; the 100x sits in the overlap so the path is always reachable
+// at the current fall and lateral speed. At most once per eligible round (see lev100Ready).
+function validateCagePlan(plan) {
+  if (!plan || !plan.gaps) return { ok: false, reason: 'empty' };
+  const gapW = plan.gapW || CAGE_GAP_W, redW = plan.redW || CAGE_RED_W, need = pathNeed();
+  const vFall = planFallSpeed() * (plan.fall || CAGE_FALL);
+  const lat = latSpeed();
+  const minDy = (CW + LAT_PAD) / Math.max(80, lat) * vFall;
+  if ((plan.dy || 0) + 1e-6 < minDy) return { ok: false, reason: 'dy', minDy, dy: plan.dy };
+  if (plan.gaps.length !== CAGE_ROWS) return { ok: false, reason: 'rows' };
+  for (let i = 0; i < plan.gaps.length; i++) {
+    const g = plan.gaps[i];
+    if (g < 0 || g > COLS - gapW) return { ok: false, reason: 'bounds' };
+    if (laneClearance(g, gapW, redW) < need) return { ok: false, reason: 'clear' };
+    if (i && Math.abs(g - plan.gaps[i - 1]) !== 1) return { ok: false, reason: 'shift' };
+  }
+  const mid = plan.levRow != null ? plan.levRow : 2;
+  const gMid = plan.gaps[mid], gPrev = plan.gaps[mid - 1];
+  const overlap = [];
+  for (let c = gMid; c < gMid + gapW; c++) if (c >= gPrev && c < gPrev + gapW) overlap.push(c);
+  if (!overlap.includes(plan.levCol)) return { ok: false, reason: 'levCol' };
+  for (const tr of plan.traps || []) {
+    const g = plan.gaps[tr.row];
+    if (tr.col >= g && tr.col < g + gapW) return { ok: false, reason: 'trapInLane' };
+    if (tr.lev >= 100) return { ok: false, reason: 'liqTrap' };
+  }
+  return { ok: true, minDy, need, clear: laneClearance(gMid, gapW, redW), overlap, lat, vFall };
+}
+function planCage100() {
+  const gapW = CAGE_GAP_W, redW = CAGE_RED_W, dy = cageRowDy(), fall = CAGE_FALL, n = CAGE_ROWS;
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const gaps = [];
+    let g = ri(0, COLS - gapW);
+    gaps.push(g);
+    for (let r = 1; r < n; r++) {
+      const opts = [];
+      if (g - 1 >= 0) opts.push(g - 1);
+      if (g + 1 <= COLS - gapW) opts.push(g + 1);
+      if (!opts.length) break;
+      g = opts[ri(0, opts.length - 1)];
+      gaps.push(g);
+    }
+    if (gaps.length !== n) continue;
+    const levRow = 2, gMid = gaps[levRow], gPrev = gaps[levRow - 1];
+    const overlap = [];
+    for (let c = gMid; c < gMid + gapW; c++) if (c >= gPrev && c < gPrev + gapW) overlap.push(c);
+    if (!overlap.length) continue;
+    const levCol = overlap[ri(0, overlap.length - 1)];
+    const traps = [];
+    const maybeTrap = (row) => {
+      const g0 = gaps[row], spots = [];
+      for (let c = 0; c < COLS; c++) {
+        if (c >= g0 && c < g0 + gapW) continue;
+        if (c === g0 - 1 || c === g0 + gapW) continue; // cage wall stays a normal red
+        spots.push(c);
+      }
+      if (spots.length) traps.push({ row, col: spots[ri(0, spots.length - 1)], lev: Math.random() < 0.7 ? 3 : 10 });
+    };
+    maybeTrap(0);
+    maybeTrap(n - 1);
+    const plan = { gaps, levCol, levRow, dy, fall, redW, gapW, traps, rows: n };
+    const v = validateCagePlan(plan);
+    if (v.ok) return Object.assign(plan, v, { gapCol: gaps[0] });
+  }
+  return null;
+}
 function spawnCage100() {
   if (!G || G.lev100) return false;
   if (G.rugWarn > 0 || G.rugPending || G.rugT < 3.5) return false;
-  const gapW = 2, redW = 22, need = pathNeed();
-  const opts = [];
-  for (let g0 = 0; g0 <= COLS - gapW; g0++) if (laneClearance(g0, gapW, redW) >= need) opts.push(g0);
-  if (!opts.length) return false;
-  const g0 = opts[ri(0, opts.length - 1)];
-  const clear = laneClearance(g0, gapW, redW);
-  if (clear < need) return false;
-  const levCol = g0 + (Math.random() < 0.5 ? 0 : 1);
-  const y0 = -80, dy = 88;
-  const placeRow = (y, withLev) => {
+  const plan = planCage100();
+  if (!plan) return false;
+  const y0 = -90, dy = plan.dy;
+  for (let r = 0; r < plan.rows; r++) {
+    const y = y0 - r * dy, g0 = plan.gaps[r], withLev = r === plan.levRow;
     for (let c = 0; c < COLS; c++) {
-      const cx = c * CW + CW / 2, inGap = c >= g0 && c < g0 + gapW;
-      if (withLev && c === levCol) addCand('g', cx, y, { lev: 100, cage: true, w: 32, h: 64 });
-      else if (!inGap) addCand('r', cx, y, { w: redW, h: 40, cage: true, wickUp: 8, wickDn: 10 });
+      const cx = c * CW + CW / 2, inGap = c >= g0 && c < g0 + plan.gapW;
+      const trap = (plan.traps || []).find(t => t.row === r && t.col === c);
+      if (withLev && c === plan.levCol) addCand('g', cx, y, { lev: 100, cage: true, fall: plan.fall, w: 32, h: 64 });
+      else if (!inGap) {
+        const extra = { w: plan.redW, h: 40, cage: true, wickUp: 8, wickDn: 10, fall: plan.fall };
+        if (trap) { extra.lev = trap.lev; extra.h = 50; }
+        addCand('r', cx, y, extra);
+      }
     }
-  };
-  placeRow(y0, false);          // entrance (arrives first): open 2-col lane
-  placeRow(y0 - dy, true);      // the 100x sits in the lane, reds on both sides
-  placeRow(y0 - dy * 2, false); // exit: same open lane
-  G.gapCol = g0; G.lev100 = true; G.cageUntil = G.t + 3.2; G.spawnT = 1.4;
-  if (G.rugT < 6) G.rugT = 6;
-  return { gapCol: g0, gapW, levCol, clearance: clear, need, rows: 3 };
+  }
+  G.gapCol = plan.gaps[plan.rows - 1];
+  G.lev100 = true;
+  const transit = (90 + (plan.rows - 1) * plan.dy + 140) / Math.max(80, planFallSpeed() * plan.fall) + 0.5;
+  G.cageUntil = G.t + transit;
+  G.spawnT = Math.max(0.8, transit * 0.4);
+  if (G.rugT < transit + 2) G.rugT = transit + 2;
+  return plan;
 }
 
 // 10x green flanked by reds, with a 2-col reachable gap. Slightly faster fall.
@@ -626,7 +735,7 @@ function spawnRow(rug) {
   const p3 = LEV_P3 * (1 + 0.35 * mu);
   const p10 = (G.t > 12 ? LEV_P10 : 0) * (1 + 0.35 * mu);
   const pTrap = LEV_PTRAP * (1 - 0.35 * mu);
-  if (!G.lev100 && G.t >= (G.lev100At || 45) && spawnCage100()) return;
+  if (lev100Ready() && spawnCage100()) return;
   if (Math.random() < p10 && spawn10x()) { G.trapCD = 2; return; }
 
   G.gapCol = clamp(G.gapCol + ri(-2, 2), 0, COLS - gapW);
@@ -764,10 +873,11 @@ function update(dt) {
   G.capUp = Math.max(0, (G.capUp || 0) - dt);
   G.crashT = Math.max(0, (G.crashT || 0) - dt);
   if (G.bull <= 0) G.rm = Math.max(0, G.rm - M_DRAIN * dt);      // slow time drain: sitting still slowly bleeds the multiplier
+  tickSpeedF(dt);
   const sp = speed();
-  // player
+  // player — follow tightness scales modestly with game speed so zig-zags stay reachable
   G.target = clamp(G.target, PR + 2, W - PR - 2);
-  const old = G.px; G.px = lerp(G.px, G.target, Math.min(1, dt * 22)); G.vx = (G.px - old) / Math.max(dt, 1e-4);
+  const old = G.px; G.px = lerp(G.px, G.target, Math.min(1, dt * 22 * moveBoost())); G.vx = (G.px - old) / Math.max(dt, 1e-4);
   G.invuln = Math.max(0, G.invuln - dt);
   if (G.bull > 0) { G.bull -= dt; if (G.bull <= 0) { G.bull = 0; for (const k of G.cands) if (k.bullG) k.bullG = false;
     if (G.lives < 3) { G.lives++; G.capUp = 1.0; floatText('+1 LIFE', G.px, PY - 40, '#ff7aa2', 16); floatText('MAX ' + lifeCap() + 'x', G.px, PY - 62, GOLD, 14); sfx.gem(); } banner('BULL RUN OVER', 1); } }
@@ -828,6 +938,17 @@ function drawBackground(sp, dt) {
   g.addColorStop(0, bullMix ? '#06201a' : '#070b1c'); g.addColorStop(1, bullMix ? '#031410' : '#0d1226');
   ctx.fillStyle = g; ctx.fillRect(-20, -20, W + 40, H + 40);
   for (const s of bg.stars) { s.y += s.v * dt * (sp / 300); if (s.y > H) { s.y = 0; s.x = rand(0, W); } ctx.fillStyle = 'rgba(190,210,255,' + (0.25 + s.r * 0.2) + ')'; ctx.fillRect(s.x, s.y, s.r, s.r); }
+  const smBg = (state === 'play' || state === 'pause') ? speedMult() : 1;
+  if (smBg > 1.02) {
+    const a0 = Math.min(0.32, (smBg - 1) * 0.28);
+    ctx.lineWidth = 1.15;
+    for (const st of bgStreaks) {
+      st.y += st.v * sp * dt * 1.35;
+      if (st.y - st.len > H) { st.y = -st.len; st.x = rand(8, W - 8); st.len = rand(24, 70); }
+      ctx.strokeStyle = 'rgba(210,225,255,' + (a0 * st.a / 0.22) + ')';
+      ctx.beginPath(); ctx.moveTo(st.x, st.y - st.len); ctx.lineTo(st.x, st.y); ctx.stroke();
+    }
+  }
   bg.grid = (bg.grid + sp * dt * 0.5) % 64;
   ctx.strokeStyle = 'rgba(120,150,255,0.07)'; ctx.lineWidth = 1; ctx.beginPath();
   for (let y = bg.grid; y < H; y += 64) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
@@ -1165,6 +1286,8 @@ function drawHUD() {
   text('MAX ' + cap + 'x', 84 + capShake, 28, capSize, capCol, 'left', 800, true);
   if (G.shield) { ctx.fillStyle = CYAN; ctx.beginPath(); ctx.moveTo(18, 41); ctx.lineTo(28, 46); ctx.lineTo(18, 58); ctx.lineTo(8, 46); ctx.closePath(); ctx.fill(); }
   if (!G.practice) text('STAKE ' + fmt(G.stake), 12, 80, 11, '#8fa3d9', 'left', 700, false);
+  const smHud = speedMult();
+  if ((state === 'play' || state === 'pause') && smHud > 1.02) text('SPEED ' + smHud.toFixed(1) + 'x', 12, 96, 11, GOLD, 'left', 800, false);
   const gf = gainF();
   text('×' + gf.toFixed(2).replace(/0$/, ''), W - 52, 48, 26, gf >= 2 ? GOLD : gf > 1 ? GREEN : '#cfd8ff', 'right');
   const into = (G.streak % 5) / 5; ctx.fillStyle = 'rgba(255,255,255,0.12)'; rr(W - 112, 56, 60, 6, 3); ctx.fill();
@@ -1398,7 +1521,7 @@ addEventListener('keydown', e => {
   if (k === 'm') { audioInit(); setMute(!A.muted); }
 });
 addEventListener('keyup', e => { const k = e.key.toLowerCase(); if (k === 'arrowleft' || k === 'a') keys.l = false; if (k === 'arrowright' || k === 'd') keys.r = false; });
-setInterval(() => { /* fixed-rate keyboard steering independent of frame rate */ if (state === 'play' && (keys.l || keys.r)) G.target += ((keys.r ? 1 : 0) - (keys.l ? 1 : 0)) * 620 * 0.008; }, 8);
+setInterval(() => { /* fixed-rate keyboard steering independent of frame rate */ if (state === 'play' && (keys.l || keys.r)) G.target += ((keys.r ? 1 : 0) - (keys.l ? 1 : 0)) * latSpeed() * 0.008; }, 8);
 function togglePause() { if (state === 'play') { state = 'pause'; A.musicOn = false; } else if (state === 'pause') { state = 'play'; last = performance.now(); A.musicOn = true; } }
 document.addEventListener('visibilitychange', () => { if (document.hidden && state === 'play') togglePause(); });
 addEventListener('blur', () => { if (state === 'play') togglePause(); });
@@ -1407,10 +1530,11 @@ addEventListener('blur', () => { if (state === 'play') togglePause(); });
 window.__pd = {
   get state() { return state; }, get G() { return G; }, PF, startRun, W, H, PY, PR,
   skip(t) { G.t += t; }, setBest(v) { best = v; },
-  FEED, pRed, baseRed, setCoin, coinChipBoxes, feedApplyPrice, feedMock, feedGoOffline, LIVE_MARKER, PRO_MARKER, LIFE_MARKER, LEV_MARKER, qof,
-  get bank() { return bank; }, BET, BL, CL, CASH_R, enterCoin, confirmCoin, enterBet, startRound, endRound, cashOut, cashPress, checkDay, switchIdentity, setStake, addMult, hit, lifeCap, redLoss, growth, levGain, trapLoss, spawnRow, spawnCage100, spawn10x, laneClearance, gapClearance, pathNeed, pickTrapLev, momUnit, isGreen, hash53, bankSave, bankLoad, addCand, COLS, CW,
+  FEED, pRed, baseRed, setCoin, coinChipBoxes, feedApplyPrice, feedMock, feedGoOffline, LIVE_MARKER, PRO_MARKER, LIFE_MARKER, LEV_MARKER, REKT_MARKER, SPEED_MARKER, qof,
+  get bank() { return bank; }, BET, BL, CL, CASH_R, enterCoin, confirmCoin, enterBet, startRound, endRound, cashOut, cashPress, checkDay, switchIdentity, setStake, addMult, hit, lifeCap, redLoss, growth, levGain, trapLoss, spawnRow, spawnCage100, spawn10x, planCage100, validateCagePlan, laneClearance, gapClearance, pathNeed, pickTrapLev, momUnit, isGreen, hash53, bankSave, bankLoad, addCand, COLS, CW,
+  speed, speedTarget, tickSpeedF, speedMult, moveBoost, latSpeed, baseFall, planFallSpeed, cageRowDy, lev100Ready, rowInterval,
   setClock(ms) { clockOffset = ms; }, msToReset, utcDay, fmt, bankKey,
-  consts: { START_BANK, BANK_CAP, M_START, M_CAP, CAP_AT, M_GREEN, M_GREEN_PCT, M_WHALE, M_WHALE_PCT, M_RED_FLAT, M_RED_FRAC, M_RUG, M_RUG_PCT, M_CLOSE, M_BULLSTART, M_BULL_PCT, M_DRAIN, LEV_ADD, LEV_PCT, LEV_P3, LEV_P10, LEV_PTRAP, PATH_PAD }
+  consts: { START_BANK, BANK_CAP, M_START, M_CAP, CAP_AT, M_GREEN, M_GREEN_PCT, M_WHALE, M_WHALE_PCT, M_RED_FLAT, M_RED_FRAC, M_RUG, M_RUG_PCT, M_CLOSE, M_BULLSTART, M_BULL_PCT, M_DRAIN, LEV_ADD, LEV_PCT, LEV_P3, LEV_P10, LEV_PTRAP, LEV_P100, PATH_PAD, LAT_PAD, LAT_BASE, MOVE_BOOST_K, SPEED_KNEE, SPEED_MAX, SPEED_EASE_DOWN, SPEED_EASE_UP, CAGE_ROWS, CAGE_FALL, CAGE_GAP_W, CAGE_RED_W, LEV100_T0, LEV100_TSPAN, LEV100_RM, LEV100_STREAK }
 };
 
 initPlayFun();

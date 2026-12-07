@@ -336,24 +336,29 @@ const freezeNoon = async (page) => page.evaluate(() => {
   });
   ok('100x trap liquidates to 0x, costs a heart, shows LIQUIDATED', liq.lives === 2 && liq.rm === 0 && liq.st === 'play' && liq.banner === 'LIQUIDATED', liq);
 
-  // 100x cages: many generated cages, all have a reachable gap
+  // 100x cages: 220 generated zig-zag cages across a range of speeds, all reachable
   const cages = await page.evaluate(() => {
-    const pd = window.__pd, out = [], need = pd.pathNeed();
-    for (let i = 0; i < 80; i++) {
+    const pd = window.__pd, out = [], rms = [8, 12, 50, 80, 99], ts = [50, 60, 80, 110, 150];
+    for (let i = 0; i < 220; i++) {
       pd.enterBet(); pd.setStake(10); pd.startRound();
-      const G = pd.G;
-      G.t = 45; G.lev100 = false; G.lev100At = 30; G.rugT = 20; G.rugWarn = 0; G.rugPending = false; G.cands = [];
+      const G = pd.G, rm = rms[i % rms.length];
+      G.t = ts[i % ts.length]; G.rm = rm; G.speedF = pd.speedTarget(rm);
+      G.bull = (i % 9 === 0) ? 4 : 0;
+      G.lev100 = false; G.lev100Ok = true; G.lev100At = 45; G.rugT = 30; G.rugWarn = 0; G.rugPending = false; G.cands = [];
       const info = pd.spawnCage100();
-      if (!info) { out.push({ ok: false, i }); continue; }
-      const redW = 22, clear = pd.laneClearance(info.gapCol, info.gapW, redW);
+      if (!info) { out.push({ ok: false, i, reason: 'nospawn' }); continue; }
+      const v = pd.validateCagePlan(info);
       const has100 = G.cands.some(c => c.type === 'g' && c.lev === 100);
-      const trapInLane = G.cands.some(c => c.lev && c.type === 'r' && c.x >= info.gapCol * (360/6) && c.x <= (info.gapCol + info.gapW) * (360/6));
-      const rows = new Set(G.cands.map(c => Math.round(c.y / 10))).size;
-      out.push({ ok: !!info && clear >= need && has100 && !trapInLane, clear, need, gapCol: info.gapCol, has100, trapInLane, n: G.cands.length });
+      const trapInLane = (info.traps || []).some(t => {
+        const g = info.gaps[t.row];
+        return t.col >= g && t.col < g + info.gapW;
+      });
+      const zig = info.gaps && info.gaps.length === 5 && info.gaps.every((g, k) => !k || Math.abs(g - info.gaps[k - 1]) === 1);
+      out.push({ ok: !!(v && v.ok && has100 && !trapInLane && zig && info.fall === 1.22), i, reason: v && v.reason, clear: v && v.clear, dy: info.dy, minDy: v && v.minDy, gaps: info.gaps, has100, trapInLane, zig, n: G.cands.length });
     }
     return { n: out.length, pass: out.filter(c => c.ok).length, sample: out[0], fail: out.find(c => !c.ok) || null };
   });
-  ok('100x cages always have a reachable gap (80 generated)', cages.pass === cages.n && cages.n === 80, cages);
+  ok('100x zig-zag cages always have a reachable path (220 generated)', cages.pass === cages.n && cages.n === 220, cages);
 
   // spawn rates over a long simulated run (normal rows + 10x + 100x)
   const rates = await page.evaluate(() => {
@@ -381,13 +386,61 @@ const freezeNoon = async (page) => page.evaluate(() => {
   });
   ok('3x greens are fairly common over a 180s sim (~8–20% of rows)', rates.g3 / rates.rows > 0.05 && rates.g3 / rates.rows < 0.25, rates);
   ok('10x greens are uncommon (roughly 1–8% of rows after the 12s mark)', rates.g10 / rates.rows > 0.005 && rates.g10 / rates.rows < 0.08, rates);
-  ok('100x green appears at most once in a simulated 180s run', rates.g100 <= 3 && rates.g100 >= 1, rates); // 3-row cage counts 1 candle, but we clear each 0.5s; once set lev100, no more. Should be 1.
+  ok('100x green appears at most once in a simulated 180s run', rates.g100 <= 1, rates);
   ok('red traps appear, and 3x traps outnumber 100x traps', rates.traps > 5 && rates.r3 > rates.r100, rates);
+
+  // 100x rarity over many full simulated rounds (eligible play, t to 180s)
+  const rarity = await page.evaluate(() => {
+    const pd = window.__pd;
+    let hits = 0, n = 400;
+    for (let r = 0; r < n; r++) {
+      pd.enterBet(); pd.setStake(10); pd.startRound();
+      const G = pd.G;
+      G.rm = 12; G.streak = 12; G.rugT = 99; G.rugWarn = 0; G.rugPending = false; G.trapCD = 0; G.cands = [];
+      G.speedF = 1;
+      let got = 0;
+      for (let t = 0; t <= 180; t += 0.5) {
+        G.t = t;
+        pd.spawnRow(false);
+        if (G.cands.some(c => c.type === 'g' && c.lev === 100)) got++;
+        G.cands = [];
+        if (G.lev100) break;
+      }
+      if (got) hits++;
+    }
+    return { n, hits, rate: hits / n };
+  });
+  ok('100x appears in roughly 30% of eligible rounds (20–42% over 400 sims)', rarity.rate >= 0.20 && rarity.rate <= 0.42, rarity);
+
+  // Speed curve and drop easing
+  const curve = await page.evaluate(() => {
+    const pd = window.__pd;
+    const at = (rm) => +pd.speedTarget(rm).toFixed(6);
+    pd.enterBet(); pd.setStake(10); pd.startRound();
+    const G = pd.G;
+    G.rm = 99; G.speedF = pd.speedTarget(99);
+    const high = G.speedF;
+    G.rm = 5;
+    pd.tickSpeedF(0.2);
+    const mid = G.speedF;
+    pd.tickSpeedF(2.5);
+    const low = G.speedF;
+    return {
+      s5: at(5), s10: at(10), s11: at(11), s50: at(50), s99: at(99), s100: at(100),
+      high, mid, low,
+      below: pd.speedTarget(5) === 1 && pd.speedTarget(10) === 1,
+    };
+  });
+  const close = (a, b, e = 0.0005) => Math.abs(a - b) < e;
+  ok('speed factor at 5x and 10x is the original 1.00', curve.below && close(curve.s5, 1) && close(curve.s10, 1), curve);
+  ok('speed factor at 11x, 50x and 99x matches the ease-in curve', close(curve.s11, 1.003247) && close(curve.s50, 1.326599) && close(curve.s99, 1.887517), curve);
+  ok('speed factor at 100x is 1.90', close(curve.s100, 1.9), curve);
+  ok('speed eases down after a drop rather than snapping', curve.mid > 1.5 && curve.mid < curve.high && curve.low < 1.08 && curve.low >= 1, curve);
 
   const freezeScene = async (fn) => {
     await page.evaluate((src) => {
       const pd = window.__pd, G = pd.G;
-      G.cands = []; G.texts = []; G.parts = []; G.bannerT = 0; G.flash = 0; G.shake = 0;
+      G.cands = []; G.texts = []; G.parts = []; G.bannerT = 0; G.flash = 0; G.shake = 0; G.crashT = 0; G.crashDur = 0; G.capFlash = 0;
       G.spawnT = 99; G.rugT = 99; G.rugWarn = 0; G.bull = 0; G.invuln = 0;
       G.px = G.target = 180; G.rm = 1; G.lives = 3; G.streak = 0;
       eval(src)(pd);
@@ -410,23 +463,25 @@ const freezeNoon = async (page) => page.evaluate(() => {
   });
   await page.screenshot({ path: path.join(shots, 'lev-green-100x-phone.png') });
   await freezeScene(function (pd) {
-    // Canonical mid-lane 3-row cage so the 100x and the gap are fully on screen.
-    const CW = pd.CW, COLS = pd.COLS, g0 = 2, gapW = 2, redW = 22, dy = 88, yEnter = 430;
-    const laneX = g0 * CW + CW;
-    pd.G.px = pd.G.target = laneX;
+    // Canonical 5-row zig-zag cage: lane 2-3, 3-4, 2-3, 3-4, 2-3; 100x in the overlap.
+    const CW = pd.CW, COLS = pd.COLS, redW = 22, dy = 72, yEnter = 500, gapW = 2;
+    const gaps = [2, 3, 2, 3, 2], levRow = 2, levCol = 3;
+    pd.G.px = pd.G.target = gaps[0] * CW + CW;
     pd.G.lev100 = true;
-    const placeRow = (y, withLev) => {
+    for (let r = 0; r < 5; r++) {
+      const y = yEnter - r * dy, g0 = gaps[r];
       for (let c = 0; c < COLS; c++) {
         const cx = c * CW + CW / 2, inGap = c >= g0 && c < g0 + gapW;
-        if (withLev && c === g0 + 1) pd.addCand('g', cx, y, { lev: 100, cage: true, w: 32, h: 64 });
-        else if (!inGap) pd.addCand('r', cx, y, { w: redW, h: 40, cage: true, wickUp: 8, wickDn: 10 });
+        if (r === levRow && c === levCol) pd.addCand('g', cx, y, { lev: 100, cage: true, fall: 1.22, w: 32, h: 64 });
+        else if (!inGap) {
+          const trap = (r === 0 && c === 0) || (r === 4 && c === 5);
+          pd.addCand('r', cx, y, { w: redW, h: trap ? 50 : 40, cage: true, wickUp: 8, wickDn: 10, fall: 1.22, lev: trap ? 3 : undefined });
+        }
       }
-    };
-    placeRow(yEnter, false);
-    placeRow(yEnter - dy, true);
-    placeRow(yEnter - dy * 2, false);
+    }
   });
   await page.screenshot({ path: path.join(shots, 'lev-cage-100x-phone.png') });
+  await page.screenshot({ path: path.join(shots, 'speed-cage-100x-phone.png') });
   await freezeScene(function (pd) {
     pd.addCand('r', 180, 340, { lev: 10 });
     pd.addCand('g', 80, 300, {});
@@ -442,6 +497,20 @@ const freezeNoon = async (page) => page.evaluate(() => {
   });
   await page.waitForTimeout(520);
   await page.screenshot({ path: path.join(shots, 'lev-liquidated-phone.png') });
+  // High-speed play around 80x: SPEED label, streaks, candles mid-field
+  await freezeScene(function (pd) {
+    const G = pd.G;
+    G.rm = 80; G.speedF = pd.speedTarget(80); G.t = 70; G.lives = 3; G.streak = 20; G.stake = 100;
+    G.px = G.target = 180;
+    pd.addCand('g', 90, 360, {});
+    pd.addCand('r', 200, 280, {});
+    pd.addCand('g', 270, 400, { lev: 3 });
+    pd.addCand('r', 40, 430, {});
+    pd.addCand('g', 150, 240, {});
+    pd.addCand('r', 310, 330, { lev: 10 });
+  });
+  await page.waitForTimeout(80);
+  await page.screenshot({ path: path.join(shots, 'speed-high-phone.png') });
   await ctx.close();
 
   ({ ctx, page } = await mk(browser, { tag: 'G-desk', vp: { width: 1280, height: 800 }, mobile: false }));

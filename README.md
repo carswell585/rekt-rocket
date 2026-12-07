@@ -44,7 +44,7 @@ Random juiced-up candles with a glowing outline, a pulsing `3x` / `10x` / `100x`
 |---|---|---|---|
 | **3x** | Easy. A normal green in ordinary surroundings, no extra reds. | **12% per normal row** from the start of the round | **+0.10x × gain** plus **8% of the current multiplier** |
 | **10x** | Uncommon, after 12s. Its own row: the 10x sits in a 2-column lane, reds flank the outside, and it falls **16% faster**. | **2.8% per row** after 12s | **+0.40x × gain** plus **22% of current** |
-| **100x** | Very rare. At most **once per round**, only after a random time in **30–60s**. A 3-row red **cage** (entrance, the 100x in the lane, exit) with a guaranteed path. | First eligible non-rug row after that window | **+1.80x × gain** plus **70% of current** |
+| **100x** | Extremely rare. **30% of rounds** even roll a chance, and only after a random time in **45–90s**, and only if the multiplier is **≥ 8x** or the streak is **≥ 12**. A tighter 5-row zig-zag red **cage** (lane shifts one column per row, faster fall, flanking traps outside the path). Still always geometrically reachable. | First eligible non-rug row after those gates; at most once | **+1.80x × gain** plus **70% of current** |
 
 A grab shows a big **LEVERAGE 10x!** (or 3x / 100x) float, a banner, and a celebration burst.
 
@@ -60,11 +60,24 @@ Random traps, never placed inside a green 3x/10x/100x lane or cage, never spawne
 Base trap chance is **7% per normal row**, with a 2-row cooldown so they don’t stack, and the same live-price shift as above (more traps in a falling market). Hitting one does not auto cash out.
 
 ### 100x cage rules
-* 2-column travel lane. Neighbouring reds use a fixed 22px body and no jitter.
-* The free space between collision boxes is at least **2 × rocket radius + 20px** (54px at the current 17px hitbox). Every cage is validated before it is committed.
-* Never spawned during a rug wall, or if a rug is due in the next 3.5s; rugs are also held back until the cage has passed.
-* Always a reachable path: entrance row (open lane), middle row (100x in the lane), exit row (open lane). The same lane is used on all three rows so you don’t have to cut through a red.
+* Allowed in **30% of rounds** (`LEV_P100 = 0.30`), rolled at the start of the round. Never more than once.
+* Only after a random time in **45–90s**, and only if **rm ≥ 8** or **streak ≥ 12**. Never during a rug wall, or if a rug is due in the next 3.5s; rugs are held back until the cage has passed.
+* **5 rows**, 2-column travel lane. The lane **shifts by exactly one column** between consecutive rows (a zig-zag). Neighbouring reds use a fixed 22px body and no jitter.
+* All cage candles fall **22% faster** (`CAGE_FALL = 1.22`) on top of the current game speed.
+* The 100x sits on the middle row, in the **overlap column** of that row and the previous row, so you pass through it while weaving.
+* Flanking **3x or 10x traps** may sit on the far outside of the entrance and exit rows. They are never in a travel lane and never 100x (liquidate) traps.
+* The free space in each lane is at least **2 × rocket radius + 20px** (54px at the current 17px hitbox). Row spacing is at least **84px** and is grown if needed so that, at the current fall speed (using the faster of the current and target speed factors) and the rocket’s boosted lateral speed, a one-column shift has **24px of extra travel margin**. Every cage is validated against those rules before it is committed.
 
+## Speed
+At a multiplier of **10x or below**, fall speed and spawn cadence follow the original time-based ramp: fall `min(630, 250 + t × 2.3)` px/s (plus 70 in a bull run), row interval `max(0.27, 0.8 − t × 0.0045)` s.
+
+Above 10x, both are multiplied by a speed factor that eases in from **1.00× at 10x** to **1.90× at 100x**:
+
+`factor = 1 + 0.90 × ((rm − 10) / 90)^1.25`
+
+Exact points on the curve: **5x and 10x = 1.000**, **11x = 1.003**, **50x = 1.327**, **99x = 1.888**, **100x = 1.900**. Spawn cadence is divided by the same factor so visual density stays similar.
+
+When the multiplier drops (a red, a trap, or a life-cap clamp), the factor eases down with a **1s time constant** instead of snapping. It eases up faster (**0.35s**) after a gain. Rocket steering gets a modest boost: move speed and follow tightness scale by `1 + 0.70 × (factor − 1)` (about **1.63×** at 100x) so a zig-zag stays reachable. Once the factor is above ~1.02, the HUD shows **SPEED 1.6x** and faint motion streaks appear in the background.
 
 ## Look and hitboxes
 Falling candles and the background chart use a TradingView-style look: crisp rectangular bodies, thin centered upper and lower wicks of varying length (including dojis and pin bars), and flat exchange colors (`#26a69a` green, `#ef5350` red) with no glow or gradient on the bodies. Whales are gold-outlined candles with a star, diamonds are faceted cyan candles, and a rug pull is a wide red bar with a long lower wick (a dump candle) and a “RUG” label.
@@ -107,7 +120,7 @@ Balance lives in a checksummed localStorage blob. A hand-edited blob fails the c
 2. On play.fun, create the game with that URL (portrait, platform `web`) and the limits above.
 3. Put your **public creator API key** in `<meta name="x-ogp-key">` in `index.html` (or `PLAYFUN_API_KEY` in `config.js`). Never a secret key.
 4. Put the **Game UUID** in `PLAYFUN_GAME_ID` in `config.js` (or rely on `?gameId=` in the iframe URL).
-5. Push; wait 1–3 min for Pages; `curl -sL https://carswell585.github.io/rekt-rocket/ | grep REKT-ROCKET-v1`.
+5. Push; wait 1–3 min for Pages; `curl -sL https://carswell585.github.io/rekt-rocket/ | grep SPEED-100X-v1`.
 
 The game pauses on the SDK's `GamePause`/`GameResume` events. If the SDK fails to load, the game stays fully playable.
 
@@ -115,6 +128,6 @@ Layout follows the play.fun iframe rules: full-height flex column, `#main` is th
 appears when the URL has `?inDashboard=true` (clears play.fun's header), SDK `--ogp-safe-top-inset` is honoured, no `position:fixed`.
 
 ## Tests
-`tests/bank-test.js` (Playwright): the bankroll suite (stake UI, payout math, life caps, red penalty, bust/practice, daily reset, checksum, SDK deltas, bots, coin-select flow), leveraged-candle rates, 100x cage geometry (many generated cages, all reachable), reward and trap/liquidation math, the shield on traps, 393×852 / 1280×800 layout, and zero console errors. `tests/feed-test.js` covers the live price mapping. Screenshots go to `screenshots-review/` (git-ignored).
+`tests/bank-test.js` (Playwright): the bankroll suite (stake UI, payout math, life caps, red penalty, bust/practice, daily reset, checksum, SDK deltas, bots, coin-select flow), leveraged-candle rates, 100x rarity over many simulated rounds, 100x cage geometry (200+ generated zig-zag cages, all reachable at the current speed), the multiplier speed curve and drop easing, reward and trap/liquidation math, the shield on traps, 393×852 / 1280×800 layout, and zero console errors. `tests/feed-test.js` covers the live price mapping. Screenshots go to `screenshots-review/` (git-ignored).
 
 Copy rule: points only; never pitch tokens as profit or an investment.
