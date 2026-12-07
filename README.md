@@ -88,6 +88,25 @@ You fly a small rocket (body, nose cone, fins, window, and a flickering exhaust 
 
 The background chart (when ticks are in) draws a short OHLC history with a faint price grid, right-hand axis labels, and a dashed current-price line. Copy still does not pitch tokens as investments or profit.
 
+## Score-card packs & collection (`CARD-PACKS-v1`)
+Every round ends on a sealed foil pack themed to the coin you played (BTC gold, ETH indigo, SOL violet/green). Tear it open to reveal that round's **score card**.
+
+**Opening.** Swipe or drag across the pack (about 75% of its width finishes the tear, letting go past 70% completes it). Fallbacks: tap-and-hold the pack, tap **TEAR OPEN**, or press `Space`/`Enter`. The foil peels with particles and a rip sound, the card slides up, flips and flashes in its rarity colour (about 2.5s). Players who have opened a pack before get a **SKIP** button. After the reveal: **SHARE**, **COLLECTION**, **NEXT WAGER**. Drag over the card to tilt the holo.
+
+**What is on a card.** OPEN and CLOSE price with % change and an up/down colour (shows `--` and "OFFLINE" when no live price was available; the sparkline then draws your multiplier path), wager, final multiplier, payout, net, bankroll after, peak multiplier, time survived, greens caught, best streak, reds hit, traps dodged, traps hit, 3x/10x/100x grabs, rugs dodged, bull runs, lives left, max speed reached, result (cashed out / rugged / 100x cap / market close), date and time, a short pilot hash, a serial like `#A7F3-0291`, a generated title, badges and the rarity.
+
+**Unique by design.** A card is derived from a seed made of the round's stats plus a random salt (deterministic: same seed = same card, pixel for pixel). The seed picks the background pattern (grid, hex, rays, waves, circuit, rain, ...), frame style, rocket trail, planet and glow, and a holo effect per rarity. The sparkline is the real price path from OPEN to CLOSE as mini candlesticks. Busted or liquidated rounds still give a **REKT** card.
+
+**Rarity** (highest match wins): Mythic = 100x cap hit or a 100x grab; Legendary = final >= 25x or peak >= 50x; Epic = final >= 10x, peak >= 20x or three 10x grabs; Rare = final >= 3x, peak >= 6x, a 10x grab, a bull run or a 25+ streak; otherwise Common.
+
+**Badges:** 100X CAP, 100X HUNTER, LIQUIDATED / REKT, DIAMOND HANDS, BULL RIDER, CASHED OUT, MARKET SURVIVOR, FLAWLESS, IRON STREAK, LEVERAGE JUNKIE, TRAP DODGER, RUG RUNNER, SPEED DEMON.
+
+**Collection.** Cards are saved to `localStorage` (`rekt_cards_v1`) as seed + stats + price path, never images, and re-drawn on demand. Capped at 200 cards: oldest Common/Rare/Epic go first, **Legendary and Mythic are always kept**. Open it from the title (`COLLECTION` / `C`) or the result card. Sort by rarity or newest, drag/scroll, tap a card for the large view (arrow keys to flip). Practice cards (marked PRACTICE) and rounds that crossed the 00:00 UTC reset are shown but not saved. **EXPORT JSON** downloads the collection; the importer re-derives every card's id/seed and rejects edited cards, so this is ready for cross-device collecting later. No backend.
+
+**Sharing.** SHARE renders the card to a 640x960 PNG with the canvas and uses the Web Share API with the file (plus text and the game URL) when the browser supports it, otherwise downloads the PNG. Points only, no real money.
+
+**play.fun timing.** The `addPoints`/`endGame` submit is queued at round end and fired about 0.7s after the reveal (or when leaving the result screen, or after 25s of an unopened pack), so the SDK save modal never collides with the animation. While the SDK modal is open (`GamePause`) the pack animation is held. If `cards.js` fails to load the old result screen is used.
+
 ## Controls
 Drag (touch) / mouse / `← →` or `A D` · `Space`/`Enter`/tap = next screen · `C` cash out · `P` pause · `M` mute. On the coin-select screen: `← →` / `1 2 3` pick a market, `Enter` continues. On the wager screen: digits type an amount, `← →` ±10, `↑ ↓` ±100, `Esc` returns to coin select.
 
@@ -120,7 +139,7 @@ Balance lives in a checksummed localStorage blob. A hand-edited blob fails the c
 2. On play.fun, create the game with that URL (portrait, platform `web`) and the limits above.
 3. Put your **public creator API key** in `<meta name="x-ogp-key">` in `index.html` (or `PLAYFUN_API_KEY` in `config.js`). Never a secret key.
 4. Put the **Game UUID** in `PLAYFUN_GAME_ID` in `config.js` (or rely on `?gameId=` in the iframe URL).
-5. Push; wait 1–3 min for Pages; `curl -sL https://carswell585.github.io/rekt-rocket/ | grep SPEED-100X-v1`.
+5. Push; wait 1–3 min for Pages; `curl -sL https://carswell585.github.io/rekt-rocket/ | grep CARD-PACKS-v1`.
 
 The game pauses on the SDK's `GamePause`/`GameResume` events. If the SDK fails to load, the game stays fully playable.
 
@@ -128,6 +147,6 @@ Layout follows the play.fun iframe rules: full-height flex column, `#main` is th
 appears when the URL has `?inDashboard=true` (clears play.fun's header), SDK `--ogp-safe-top-inset` is honoured, no `position:fixed`.
 
 ## Tests
-`tests/bank-test.js` (Playwright): the bankroll suite (stake UI, payout math, life caps, red penalty, bust/practice, daily reset, checksum, SDK deltas, bots, coin-select flow), leveraged-candle rates, 100x rarity over many simulated rounds, 100x cage geometry (200+ generated zig-zag cages, all reachable at the current speed), the multiplier speed curve and drop easing, reward and trap/liquidation math, the shield on traps, 393×852 / 1280×800 layout, and zero console errors. `tests/feed-test.js` covers the live price mapping. Screenshots go to `screenshots-review/` (git-ignored).
+`tests/bank-test.js` (Playwright): the bankroll suite (stake UI, payout math, life caps, red penalty, bust/practice, daily reset, checksum, SDK deltas, bots, coin-select flow), leveraged-candle rates, 100x rarity over many simulated rounds, 100x cage geometry (200+ generated zig-zag cages, all reachable at the current speed), the multiplier speed curve and drop easing, reward and trap/liquidation math, the shield on traps, 393×852 / 1280×800 layout, and zero console errors. `tests/feed-test.js` covers the live price mapping. `tests/cards-test.js` covers the packs: OPEN/CLOSE capture with a mocked feed (live and offline), every stat drawn on the card, determinism and 50-round pixel-hash uniqueness, rarity mapping, tear by drag/hold/button/keyboard, skip, collection save/sort/cap/protected/export/import/tamper, PNG export and share, SDK queueing and modal pause, and the phone/desktop card screenshots. Screenshots go to `screenshots-review/` (git-ignored).
 
 Copy rule: points only; never pitch tokens as profit or an investment.

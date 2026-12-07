@@ -48,7 +48,7 @@ const PRO_MARKER = 'PRO-CANDLES-v1';
 const LIFE_MARKER = 'LIFE-ROCKET-v1';
 const LEV_MARKER = 'LEV-CANDLES-v1';
 const REKT_MARKER = 'REKT-ROCKET-v1';
-const SPEED_MARKER = 'SPEED-100X-v1';   // Pages deploy marker — also in index.html
+const SPEED_MARKER = 'SPEED-100X-v1';
 const C_UP = '#26a69a', C_DN = '#ef5350', C_WHALE = '#e8b923', C_DIA = '#26c6da';  // TradingView-style candle colors
 const COIN_ORDER = ['BTC', 'ETH', 'SOL'];
 const COINS = {
@@ -320,6 +320,18 @@ const sfx = {
     if (n >= 100) noise(0.25, 0.12, 4000, 'highpass', 0.05);
   },
   trapHit() { noise(0.5, 0.62, 700); tone(110, 0.45, 'sawtooth', 0.34, -90); tone(55, 0.35, 'square', 0.16, -20); },
+  tear(p) { noise(0.07, 0.14, 3200 + p * 3200, 'highpass'); tone(260 + p * 760, 0.05, 'square', 0.035); },
+  rip() { noise(0.5, 0.42, 2400, 'bandpass'); tone(170, 0.28, 'sawtooth', 0.12, 520); tone(900, 0.14, 'triangle', 0.12, -420, 0.05); },
+  flip() { tone(520, 0.09, 'sine', 0.1, 320); },
+  reveal(rank, rekt) {
+    const R = [[0, 7], [0, 4, 7], [0, 4, 7, 12], [0, 4, 7, 12, 16, 19, 24], [0, 7, 12, 16, 19, 24, 28, 31]][rank] || [0, 7];
+    const root = [523, 523, 440, 392, 330][rank] || 523;
+    if (rekt && rank < 2) { [0, -1, -3, -6].forEach((s, i) => tone(300 * Math.pow(2, s / 12), 0.34, 'sawtooth', 0.14, -30, i * 0.2)); noise(0.7, 0.3, 380, 'lowpass', 0.1); return; }
+    R.forEach((s, i) => tone(root * Math.pow(2, s / 12), 0.2 + rank * 0.06, rank >= 3 ? 'triangle' : 'sine', 0.2, 0, i * (0.05 - rank * 0.004)));
+    if (rank >= 2) noise(0.35 + rank * 0.1, 0.1 + rank * 0.02, 5000, 'highpass', 0.05);
+    if (rank >= 4) { tone(55, 0.9, 'sine', 0.3, 80); tone(110, 0.7, 'square', 0.1, 220, 0.1); }
+    if (rekt && rank >= 2) { noise(0.5, 0.25, 500, 'lowpass', 0.25); tone(120, 0.5, 'sawtooth', 0.12, -60, 0.2); }
+  },
   liq() { noise(0.85, 0.7, 500); tone(180, 0.7, 'sawtooth', 0.38, -150); tone(70, 0.9, 'square', 0.28, -40); tone(40, 0.6, 'sine', 0.2, -15, 0.1); },
 };
 
@@ -362,8 +374,8 @@ function initPlayFun() {
       if (CFG.PLAYFUN_API_KEY) opts.apiKey = CFG.PLAYFUN_API_KEY;
       PF.ogp = new window.OpenGameSDK(opts);
       // The SDK's save/login/claim modals block the screen: pause the game while any modal is open.
-      PF.ogp.on('GamePause', () => { if (state === 'play') { PF.sdkPaused = true; togglePause(); } });
-      PF.ogp.on('GameResume', () => { if (PF.sdkPaused && state === 'pause') togglePause(); PF.sdkPaused = false; });
+      PF.ogp.on('GamePause', () => { PF.modal = true; if (state === 'play') { PF.sdkPaused = true; togglePause(); } });
+      PF.ogp.on('GameResume', () => { PF.modal = false; if (PF.sdkPaused && state === 'pause') togglePause(); PF.sdkPaused = false; });
       PF.ogp.on('SavePointsCancelled', () => pfStatus('SAVE CANCELLED — IT WILL RETRY AFTER YOUR NEXT ROUND'));
       PF.ogp.on('OnReady', () => { PF.ready = true; refreshDaily(); if (PF.ogp.playerId) switchIdentity(PF.ogp.playerId); });
       PF.ogp.on('LoginSuccess', () => { PF.loggedIn = true; refreshDaily(); if (PF.ogp.playerId) switchIdentity(PF.ogp.playerId); });
@@ -382,6 +394,7 @@ async function refreshDaily() {
 }
 // Leaderboard = today's peak balance. We only ever add the *improvement* above what play.fun already has
 // (server-side getPoints) and above what we already submitted; endGame() only at the end of a round.
+function pfRunQueued() { if (!PF.flushQueued) return; PF.flushQueued = false; setTimeout(flushScore, 700); }
 async function flushScore() {
   if (!PF.ogp || PF.busy || state === 'play') return;
   const target = Math.floor(bank.peak || 0);
@@ -470,10 +483,12 @@ for (let i = 0; i < 50; i++) bg.stars.push({ x: rand(0, W), y: rand(0, H), r: ra
 const bgStreaks = [];
 for (let i = 0; i < 18; i++) bgStreaks.push({ x: rand(0, W), y: rand(0, H), len: rand(22, 56), v: rand(1.15, 1.85), a: rand(0.1, 0.22) });
 
+// Price used for a card's OPEN/CLOSE: only a live (non-stale) tick counts; offline shows "--".
+function priceNow() { return (FEED.live && !FEED.offline && FEED.price > 0) ? FEED.price : null; }
 function newGame() {
   return { t: 0, score: 0, lives: 3, streak: 0, bestStreak: 0, shield: false, invuln: 0, bull: 0, bullNext: 25, bullCount: 0,
     cands: [], parts: [], texts: [], shake: 0, flash: 0, flashCol: '#fff', spawnT: 0.6, rugT: 17, rugWarn: 0, rugGap: 2, gapCol: 2,
-    px: W / 2, vx: 0, target: W / 2, hist: [100], histT: 0, rm: M_START, peakM: M_START, stake: 0, practice: false, reason: '', day: utcDay(), cashArm: 0, final: 1, payout: 0, net: 0, caught: 0, dodged: 0, rugs: 0, hitstop: 0, combo: 0, banner: '', bannerT: 0, rugPending: false, capFlash: 0, capUp: 0, crashT: 0, crashFrom: M_START, crashDur: 0, speedF: 1, lev100: false, lev100Ok: Math.random() < LEV_P100, lev100At: LEV100_T0 + Math.random() * LEV100_TSPAN, trapCD: 0, cageUntil: 0 };
+    px: W / 2, vx: 0, target: W / 2, hist: [100], histT: 0, rm: M_START, peakM: M_START, stake: 0, practice: false, reason: '', day: utcDay(), cashArm: 0, final: 1, payout: 0, net: 0, caught: 0, dodged: 0, rugs: 0, hitstop: 0, combo: 0, banner: '', bannerT: 0, rugPending: false, capFlash: 0, capUp: 0, crashT: 0, crashFrom: M_START, crashDur: 0, speedF: 1, maxSpeed: 1, redsHit: 0, trapsHit: 0, trapsDodged: 0, lg: { 3: 0, 10: 0, 100: 0 }, dias: 0, shieldSaves: 0, liqs: 0, path: { p: [], m: [] }, pathT: 0, open: null, closeInfo: null, card: null, pack: null, lev100: false, lev100Ok: Math.random() < LEV_P100, lev100At: LEV100_T0 + Math.random() * LEV100_TSPAN, trapCD: 0, cageUntil: 0 };
 }
 G = newGame();
 const level = () => Math.floor(G.t / 12);
@@ -554,14 +569,14 @@ const BET = { stake: 100, typed: '', drag: false };
 function clampStake() { BET.stake = bank.bal <= 0 ? 0 : clamp(Math.round(BET.stake || 1), 1, bank.bal); }
 function setStake(n, keepTyped) { BET.stake = bank.bal <= 0 ? 0 : clamp(Math.round(n), 1, bank.bal); if (!keepTyped) BET.typed = ''; }
 function enterCoin() {
-  checkDay(); G = newGame(); state = 'coin'; A.musicOn = false;
+  pfRunQueued(); checkDay(); G = newGame(); state = 'coin'; A.musicOn = false;
 }
 function confirmCoin() {
   if (state !== 'coin' && state !== 'title') return;
   enterBet();
 }
 function enterBet() {
-  checkDay(); G = newGame(); state = 'bet'; A.musicOn = false; BET.typed = ''; BET.drag = false;
+  pfRunQueued(); checkDay(); G = newGame(); state = 'bet'; A.musicOn = false; BET.typed = ''; BET.drag = false;
   setStake(bank.lastStake || 100);
 }
 function startRound() {
@@ -577,6 +592,7 @@ function startRound() {
 function startRun() {
   audioInit(); G = newGame(); state = 'play'; newBest = false; A.musicOn = true; A.nextT = 0;
   G.px = G.target = W / 2; sfx.start(); banner('GO!', 0.8);
+  { const pp = priceNow(); G.open = { p: pp, coin: FEED.coin, ts: Date.now() }; G.path.p.push(pp); G.path.m.push(G.rm); }
   if (PF.ogp) refreshDaily();
 }
 function banner(t, d = 1.2) { G.banner = t; G.bannerT = d; G.bannerD = d; }
@@ -798,8 +814,10 @@ function addMult(d, x, y, col, label) {
 function hit(c) {
   if (G.invuln > 0) return;
   c.dead = true; burst(c.x, c.y, RED, 36, 340, 0.9, 4.5);
-  if (G.shield) { G.shield = false; G.invuln = 0.9; sfx.shield(); shake(7); flash(CYAN, 0.25); floatText('SHIELD BROKEN', G.px, PY - 40, CYAN, 15); burst(G.px, PY, CYAN, 18, 220); return; }
+  if (G.shield) { G.shield = false; G.shieldSaves++; G.invuln = 0.9; sfx.shield(); shake(7); flash(CYAN, 0.25); floatText('SHIELD BROKEN', G.px, PY - 40, CYAN, 15); burst(G.px, PY, CYAN, 18, 220); return; }
   const before = G.rm, lev = c.lev || 0;
+  if (lev) G.trapsHit++; else G.redsHit++;
+  if (lev >= 100) G.liqs++;
   const loss = lev ? trapLoss(lev, before) : redLoss(before);
   const liq = lev >= 100;
   G.lives--; G.invuln = 1.45; G.hitstop = liq ? 0.22 : 0.14; shake(liq ? 36 : (lev ? 32 : 28)); flash(RED, liq ? 0.95 : 0.75);
@@ -840,16 +858,19 @@ function endRound(reason) {
   G.balAfter = bank.bal;
   if (reason === 'max' || G.net > 0) sfx.best(); else sfx.over();
   if (m > best) { best = m; newBest = true; try { localStorage.setItem(LS_BEST, String(best)); } catch (e) { } }
-  if (PF.ogp && !G.practice) setTimeout(flushScore, 900);
+  G.closeInfo = { p: priceNow(), ts: Date.now() }; G.path.p.push(G.closeInfo.p); G.path.m.push(G.rm);
+  cardsAtRoundEnd();
+  PF.flushQueued = !!(PF.ogp && !G.practice);          // submit AFTER the pack reveal so the SDK modal never collides with the animation
 }
 function cashOut() { if (state === 'play') endRound('cash'); }
 function cashPress() { if (state !== 'play') return; if (G.cashArm > 0) cashOut(); else { G.cashArm = 1.6; sfx.chip(); } }
 function collect(c) {
   c.dead = true;
-  if (c.type === 'dia') { G.shield = true; sfx.gem(); burst(c.x, c.y, CYAN, 20, 200); floatText('DIAMOND HANDS', c.x, c.y - 20, CYAN, 15); flash(CYAN, 0.15); return; }
+  if (c.type === 'dia') { G.shield = true; G.dias++; sfx.gem(); burst(c.x, c.y, CYAN, 20, 200); floatText('DIAMOND HANDS', c.x, c.y - 20, CYAN, 15); flash(CYAN, 0.15); return; }
   G.streak++; G.caught++; G.bestStreak = Math.max(G.bestStreak, G.streak);
   const gf = gainF();
   if (c.lev && c.type === 'g') {
+    if (G.lg[c.lev] != null) G.lg[c.lev]++;
     const d = levGain(c.lev);
     sfx.lev(c.lev); shake(c.lev >= 100 ? 12 : c.lev >= 10 ? 8 : 5);
     flash(c.lev >= 100 ? GOLD : GREEN, c.lev >= 100 ? 0.4 : 0.22);
@@ -874,6 +895,8 @@ function update(dt) {
   G.crashT = Math.max(0, (G.crashT || 0) - dt);
   if (G.bull <= 0) G.rm = Math.max(0, G.rm - M_DRAIN * dt);      // slow time drain: sitting still slowly bleeds the multiplier
   tickSpeedF(dt);
+  if (G.speedF > G.maxSpeed) G.maxSpeed = G.speedF;
+  G.pathT += dt; if (G.pathT >= 0.5) { G.pathT = 0; G.path.p.push(priceNow()); G.path.m.push(G.rm); }
   const sp = speed();
   // player — follow tightness scales modestly with game speed so zig-zags stay reachable
   G.target = clamp(G.target, PR + 2, W - PR - 2);
@@ -905,6 +928,7 @@ function update(dt) {
     }
     if (!c.dead && c.y > PY + 60 && !c.passed) {
       c.passed = true;
+      if (c.type === 'r' && c.lev) G.trapsDodged++;
       if (c.type === 'g' && !c.bullG && G.bull <= 0 && c.y > PY + 60) { if (c.lev) floatText('MISSED ' + c.lev + 'x', c.x, PY + 28, '#ffffffcc', 14); if (G.streak >= 3) { floatText('MISS -2', c.x, PY + 44, '#ffffffaa', 12); sfx.miss(); } G.streak = Math.max(0, G.streak - 2); }
       if (c.type === 'rug' && G.rugPending) { G.rugPending = false; G.rugs++; addMult(growth(M_RUG, M_RUG_PCT), W / 2, PY - 70, GOLD, 'RUG DODGED'); sfx.rugDodged(); burst(W / 2, PY, GOLD, 24, 240); shake(4); }
     }
@@ -1394,13 +1418,14 @@ function drawTitle() {
   ctx.save(); ctx.translate(W / 2, 400); ctx.scale(pulse, pulse); ctx.fillStyle = 'rgba(25,240,160,0.15)'; rr(-110, -28, 220, 56, 28); ctx.fill();
   ctx.strokeStyle = GREEN; ctx.lineWidth = 2.5; rr(-110, -28, 220, 56, 28); ctx.stroke(); text('CHOOSE MARKET', 0, 8, 19, GREEN, 'center', 800, false); ctx.restore();
   text('BTC, ETH or SOL  ·  then place your wager', W / 2, 448, 12, '#7f93c9', 'center', 600, false);
-  text('drag / ← → to move   ·   M = mute   ·   P = pause', W / 2, 522, 12, '#7f93c9', 'center', 600, false);
+  if (RC) { pill(TL.coll, 'rgba(255,210,74,0.1)', 'rgba(255,210,74,0.7)', 1.8); text('COLLECTION' + (COLL.n ? ' (' + COLL.n + ')' : ''), TL.coll.x + TL.coll.w / 2, TL.coll.y + 21, 13, GOLD, 'center', 800, false); }
+  text('drag / ← → to move   ·   M = mute   ·   P = pause', W / 2, 520, 12, '#7f93c9', 'center', 600, false);
   text(bank.bal > 0 ? 'BANKROLL  ' + fmt(bank.bal) + ' pts' : 'BUSTED FOR TODAY', W / 2, 554, 18, bank.bal > 0 ? GOLD : RED);
   text('daily bankroll resets in ' + fmtClock(msToReset()) + ' (00:00 UTC)', W / 2, 572, 10, '#7f93c9', 'center', 600, false);
   text(PF.enabled ? (PF.ogp ? 'play.fun leaderboard ON' : 'connecting to play.fun…') : 'STANDALONE · LEADERBOARD OFF', W / 2, 592, 11, '#5f729f', 'center', 700, false);
   text("Points only. No real money. Not financial advice.", W / 2, 624, 10, '#4b5c88', 'center', 600, false);
 }
-function drawOver() {
+function drawOverLegacy() {
   const k = clamp(overT / 0.35, 0, 1); ctx.fillStyle = 'rgba(4,6,14,' + (0.8 * k) + ')'; ctx.fillRect(0, 0, W, H);
   ctx.save(); ctx.globalAlpha = k; ctx.translate(0, (1 - k) * 30);
   const T = { dead: ['RUGGED', RED, 54], closed: ['MARKET CLOSED', GOLD, 40], cash: ['CASHED OUT', GREEN, 46], max: ['MAX PAYOUT!', GOLD, 44] }[G.reason] || ['ROUND OVER', '#fff', 40];
@@ -1429,9 +1454,419 @@ function drawOver() {
     text(bank.bal > 0 ? 'NEXT WAGER' : 'BACK TO THE TABLE', 0, 8, 20, GREEN, 'center', 800, false); ctx.restore(); text('space / enter', W / 2, 604, 11, '#5f729f', 'center', 600, false); }
   ctx.restore();
 }
+function drawOver() { if (resultActive()) drawResult(); else drawOverLegacy(); }
 function drawPause() {
   ctx.fillStyle = 'rgba(4,6,14,0.75)'; ctx.fillRect(0, 0, W, H); text('PAUSED', W / 2, 300, 44, '#fff'); text('tap or press P to resume', W / 2, 340, 15, '#9fb3e8', 'center', 600, false);
 }
+
+/* ───────────────────────── score-card packs · collection · share ───────────────────────── */
+const RC = window.RektCards || null;            // cards.js — if it fails to load the legacy result screen is used
+const CARDS_MARKER = 'CARD-PACKS-v1';
+const LS_PACKS = 'rekt_packs_opened_v1';
+const PK = { x: 78, y: 96, w: 204, h: 340, ty: 54 };            // foil pack + tear line (local y)
+const CARD_BOX = { x: 30, y: 40, w: 300 };                      // revealed card is 300 x 450
+const OL = { tear: { x: 90, y: 458, w: 180, h: 42 }, skip: { x: 120, y: 510, w: 120, h: 28 }, share: { x: 30, y: 500, w: 146, h: 34 }, coll: { x: 184, y: 500, w: 146, h: 34 }, next: { x: 60, y: 542, w: 240, h: 48 } };
+const TL = { coll: { x: 100, y: 462, w: 160, h: 32 } };
+const REVEAL_T = 1.65;
+const RANKS = ['common', 'rare', 'epic', 'legendary', 'mythic'];
+const COLL = { from: 'title', sort: 'rarity', scroll: 0, cards: [], n: 0, pressed: false, moved: 0, y0: 0, s0: 0, sel: 0, top: 100,
+  back: { x: 10, y: 12, w: 78, h: 28 }, sorts: [{ id: 'rarity', t: 'RARITY', x: 14, y: 60, w: 74, h: 24 }, { id: 'date', t: 'NEWEST', x: 94, y: 60, w: 74, h: 24 }], exp: { x: 252, y: 60, w: 94, h: 24 },
+  prev: { x: 2, y: 250, w: 26, h: 40 }, next: { x: 332, y: 250, w: 26, h: 40 }, tx: 0, ty: 0, tilting: false };
+const TOAST = { msg: '', t: 0 };
+const toast = (m, d) => { TOAST.msg = m; TOAST.t = d || 2.4; };
+function packsOpened() { try { return parseInt(localStorage.getItem(LS_PACKS) || '0', 10) || 0; } catch (e) { return 0; } }
+function packsBump() { try { localStorage.setItem(LS_PACKS, String(packsOpened() + 1)); } catch (e) {} }
+function collRefresh() { try { COLL.n = RC ? RC.load().length : 0; } catch (e) { COLL.n = 0; } return COLL.n; }
+collRefresh();
+const easeOut = t => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+const rarCol = c => (RC && RC.RARITY && RC.RARITY[c.rarity] && RC.RARITY[c.rarity].col) || GOLD;
+const rankOf = c => Math.max(0, RANKS.indexOf(c.rarity));
+function pidShort() { return hash53('pid|' + (bank.id || bank.pid || '')).toString(16).slice(-6).toUpperCase().padStart(6, '0'); }
+
+function cardStatsFromRound() {
+  const op = G.open || {}, cl = G.closeInfo || {};
+  const live = op.p != null || cl.p != null;
+  return { coin: op.coin || FEED.coin, ts: Date.now(), practice: !!G.practice, rolled: !!G.rolled, reason: G.reason, src: live ? 'live' : 'offline',
+    open: op.p != null ? op.p : null, close: cl.p != null ? cl.p : null, pid: pidShort(),
+    stake: G.stake || 0, final: G.final, payout: G.payout || 0, net: G.net || 0, balAfter: G.balAfter != null ? G.balAfter : bank.bal, peak: G.peakM, time: G.t,
+    caught: G.caught, bestStreak: G.bestStreak, redsHit: G.redsHit, trapsDodged: G.trapsDodged, trapsHit: G.trapsHit,
+    lev3: G.lg[3], lev10: G.lg[10], lev100: G.lg[100], rugs: G.rugs, bulls: G.bullCount || 0, lives: Math.max(0, G.lives), maxSpeed: G.maxSpeed,
+    liq: G.liqs, dias: G.dias, shieldSaves: G.shieldSaves };
+}
+function roundPath() {                              // prefer the real tick stream between OPEN and CLOSE; fall back to the 0.5s samples
+  const mp = G.path.p.filter(v => v != null);
+  try {
+    const Q = qof(G.open && G.open.coin), t0 = G.open && G.open.ts;
+    if (t0 && !FEED.offline && Q && Q.samples) {
+      const live = Q.samples.filter(q => q.t >= t0 - 50).map(q => q.p);
+      if (live.length >= 2 && live.length > mp.length) { const arr = live.slice(); if (G.open.p != null && arr[0] !== G.open.p) arr.unshift(G.open.p); if (G.closeInfo && G.closeInfo.p != null) arr.push(G.closeInfo.p); return RC.buildPath(arr, G.path.m); }
+    }
+  } catch (e) { /* fall through */ }
+  return RC.buildPath(G.path.p, G.path.m);
+}
+function cardsAtRoundEnd() {
+  G.card = null; G.pack = null;
+  if (!RC) return;
+  try {
+    const salt = Math.floor(Math.random() * 0xFFFFFFFF);
+    G.card = RC.build(cardStatsFromRound(), salt, roundPath());
+    if (!G.practice && !G.rolled) { RC.add(G.card); collRefresh(); }
+    G.pack = { phase: 'sealed', p: 0, t: 0, auto: false, held: false, moved: false, holdT: 0, startX: 0, startP: 0, parts: [], flash: 0, fired: false, tx: 0, ty: 0, tilting: false,
+      jag: Array.from({ length: 48 }, () => Math.random()), repeat: packsOpened() > 0, born: time, tickAcc: 0 };
+  } catch (e) { G.card = null; G.pack = null; try { console.warn('card build failed', e); } catch (_) {} }
+}
+const resultActive = () => !!(G.card && G.pack && RC);
+
+/* ---- pack mechanics ---- */
+function packParts(K, x, y, n, cols, spread, up) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, v = (0.3 + Math.random()) * spread;
+    K.parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - (up || 0), g: 420, life: 0.5 + Math.random() * 0.7, max: 1.2, rot: Math.random() * 6, vr: (Math.random() - 0.5) * 16, s: 2 + Math.random() * 3.5, col: cols[Math.floor(Math.random() * cols.length)], glow: Math.random() < 0.4 });
+  }
+}
+const packCols = () => { const h = packHues(FEED.coin); return ['#ffffff', '#fff3b0', hslc(h[0], 90, 62), hslc(h[1], 95, 66), GOLD]; };
+const hslc = (h, s, l) => 'hsl(' + h + ',' + s + '%,' + l + '%)';
+function packHues(coin) { return { BTC: [28, 44], ETH: [226, 262], SOL: [272, 156] }[coin] || [28, 44]; }
+function tearAdvance(dp) {
+  const K = G.pack; if (!K || K.phase !== 'sealed' || dp <= 0) return;
+  const old = K.p; K.p = Math.min(1, K.p + dp);
+  const d = K.p - old; K.tickAcc += d;
+  const hx = PK.x + K.p * PK.w, hy = PK.y + PK.ty;
+  packParts(K, hx, hy, Math.max(1, Math.round(d * 160)), packCols(), 90, 90);
+  if (K.tickAcc >= 0.045) { K.tickAcc = 0; sfx.tear(K.p); try { navigator.vibrate && navigator.vibrate(6); } catch (e) {} }
+  if (K.p >= 1) packBurst();
+}
+function packBurst() {
+  const K = G.pack; if (K.phase !== 'sealed') return;
+  K.phase = 'reveal'; K.t = 0; K.held = false; K.auto = false;
+  packParts(K, PK.x + PK.w / 2, PK.y + PK.ty, 70, packCols(), 260, 140);
+  sfx.rip(); G.shake = 8; try { navigator.vibrate && navigator.vibrate([30, 20, 30]); } catch (e) {}
+}
+function revealFx(K) {
+  K.fired = true; K.flash = 1;
+  const c = G.card, r = rankOf(c), col = rarCol(c);
+  const cols = r >= 4 ? ['#ff5ea8', '#ffd24a', '#53f2ff', '#8d6bff', '#19f0a0', '#fff'] : [col, '#ffffff', col];
+  packParts(K, W / 2, CARD_BOX.y + 225, 26 + r * 26, cols, 220 + r * 40, 60);
+  sfx.reveal(r, c.rekt); G.shake = Math.max(G.shake, c.rekt ? 12 : 4 + r * 3);
+  try { navigator.vibrate && navigator.vibrate(r >= 3 ? [40, 30, 80] : 25); } catch (e) {}
+}
+function packFinish() {
+  const K = G.pack; if (!K || K.phase === 'card') return;
+  if (!K.fired) { K.fired = true; }
+  K.phase = 'card'; K.t = 0; K.p = 1; packsBump();
+  setTimeout(pfRunQueued, 0);                      // card is on screen: now it is safe to open the SDK save modal
+}
+function packSkipNow() {                           // repeat players: jump to the card flip
+  const K = G.pack; if (!K || !K.repeat) return;
+  if (K.phase === 'sealed') { K.p = 1; packBurst(); K.t = 0.62; }
+  else if (K.phase === 'reveal' && K.t < 0.7) K.t = 0.7;
+}
+function packSkip() {                              // test / instant: straight to the revealed card
+  const K = G.pack; if (!K) return; if (K.phase === 'sealed') { K.p = 1; K.phase = 'reveal'; }
+  K.fired = true; packFinish(); K.t = 1;
+}
+function packUpdate(dt) {
+  const K = G.pack; if (!K) return;
+  if (PF.modal) dt = 0;                            // SDK modal open: hold the animation
+  K.t += dt; K.flash = Math.max(0, K.flash - dt * 1.8);
+  for (const q of K.parts) { q.x += q.vx * dt; q.y += q.vy * dt; q.vy += q.g * dt; q.life -= dt; q.rot += q.vr * dt; }
+  K.parts = K.parts.filter(q => q.life > 0);
+  if (K.phase === 'sealed') {
+    if (K.held && !K.moved) { K.holdT += dt; if (K.holdT > 0.25) tearAdvance(dt / 1.15); }
+    if (K.auto) tearAdvance(dt / 0.85);
+    if (PF.flushQueued && time - K.born > 25) pfRunQueued();      // never leave a score unsaved if the player wanders off
+  } else if (K.phase === 'reveal') {
+    if (K.t >= 1.05 && !K.fired) revealFx(K);
+    if (K.t >= REVEAL_T) packFinish();
+  } else {
+    const tx = K.tilting ? K.tx : Math.sin(time * 0.9) * 0.35, ty = K.tilting ? K.ty : Math.cos(time * 0.7) * 0.25;
+    K.cx = (K.cx || 0) + (tx - (K.cx || 0)) * Math.min(1, dt * 8); K.cy = (K.cy || 0) + (ty - (K.cy || 0)) * Math.min(1, dt * 8);
+  }
+}
+
+/* ---- pack art ---- */
+function packOutline(w, h) {
+  ctx.beginPath(); ctx.moveTo(0, 6);
+  for (let x = 0; x < w; x += 6) { ctx.lineTo(x + 3, 0); ctx.lineTo(x + 6, 6); }
+  ctx.lineTo(w, h - 6);
+  for (let x = w; x > 0; x -= 6) { ctx.lineTo(x - 3, h); ctx.lineTo(x - 6, h - 6); }
+  ctx.closePath();
+}
+function paintPack(coin) {                          // paints the whole pack at (0,0)
+  const w = PK.w, h = PK.h, hu = packHues(coin);
+  ctx.save(); packOutline(w, h); ctx.clip();
+  const g = ctx.createLinearGradient(0, 0, w, h);
+  [[0, 30], [0.22, 56], [0.46, 26], [0.7, 58], [1, 28]].forEach((st, i) => g.addColorStop(st[0], hslc(hu[i % 2], i % 2 ? 88 : 72, st[1])));
+  ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = 'rgba(255,255,255,0.09)'; ctx.lineWidth = 1; ctx.beginPath();
+  for (let i = -h; i < w + h; i += 26) { ctx.moveTo(i, 0); ctx.lineTo(i + h, h); ctx.moveTo(i + h, 0); ctx.lineTo(i, h); } ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.16)'; for (let x = 2; x < w; x += 4) { ctx.fillRect(x, 7, 1.4, 12); ctx.fillRect(x, h - 19, 1.4, 12); }
+  ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.fillRect(0, 20, w, 2); ctx.fillRect(0, h - 22, w, 2);
+  ctx.save(); ctx.translate(w / 2, 0); drawWordmark(0, 178, 0.8); ctx.restore();
+  // coin ribbon + labels
+  ctx.fillStyle = 'rgba(4,6,14,0.62)'; rr(14, 232, w - 28, 34, 10); ctx.fill();
+  ctx.strokeStyle = hslc(hu[1], 95, 66); ctx.lineWidth = 2; rr(14, 232, w - 28, 34, 10); ctx.stroke();
+  text(coin + ' EDITION', w / 2, 256, 18, '#fff', 'center', 800, false);
+  text('SCORE CARD PACK', w / 2, 288, 12, '#fff8e7', 'center', 800, true);
+  text('ONE CARD  ·  RARITY SEALED', w / 2, h - 28, 9, 'rgba(255,255,255,0.7)', 'center', 700, false);
+  // tear strip with running chevrons
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.setLineDash([5, 4]); ctx.lineWidth = 1.4; ctx.beginPath(); ctx.moveTo(0, PK.ty); ctx.lineTo(w, PK.ty); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fillRect(0, PK.ty - 12, w, 24);
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 2;
+  for (let i = 0; i < 5; i++) { const x = ((time * 70 + i * 44) % (w + 30)) - 10; ctx.globalAlpha = 0.35 + 0.65 * Math.sin(Math.PI * clamp(x / w, 0, 1)); ctx.beginPath(); ctx.moveTo(x, PK.ty - 6); ctx.lineTo(x + 6, PK.ty); ctx.lineTo(x, PK.ty + 6); ctx.stroke(); }
+  ctx.globalAlpha = 1;
+  text('TEAR HERE', 40, PK.ty - 17, 8, 'rgba(255,255,255,0.85)', 'center', 800, false);
+  // foil shimmer
+  ctx.globalCompositeOperation = 'screen';
+  const sx = ((time * 90) % (w + h)) - h * 0.5;
+  const sg = ctx.createLinearGradient(sx - 30, 0, sx + 30, h * 0.5); sg.addColorStop(0, 'rgba(255,255,255,0)'); sg.addColorStop(0.5, 'rgba(255,255,255,0.32)'); sg.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sg; ctx.fillRect(0, 0, w, h);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 2; packOutline(w, h); ctx.stroke();
+  ctx.restore();
+}
+function tornEdge(K, x1, x2, y, dir) {              // white inner-foil strip along a torn edge
+  ctx.fillStyle = '#eef1ff'; ctx.beginPath(); ctx.moveTo(x1, y);
+  let i = 0; for (let x = x1; x <= x2; x += 5, i++) ctx.lineTo(x, y + dir * (1 + K.jag[i % 48] * 6));
+  ctx.lineTo(x2, y); ctx.closePath(); ctx.fill();
+}
+function drawPackSealed(K) {
+  const coin = G.card.stats.coin, hu = packHues(coin);
+  const bob = Math.sin(time * 2) * 3, tear = K.p > 0.001;
+  ctx.save();
+  ctx.translate(PK.x + PK.w / 2, PK.y + PK.h / 2 + bob);
+  ctx.rotate(Math.sin(time * 1.3) * 0.02 + (tear ? Math.sin(time * 60) * 0.006 : 0));
+  ctx.translate(-PK.w / 2, -PK.h / 2);
+  ctx.shadowColor = hslc(hu[1], 95, 55); ctx.shadowBlur = 26; ctx.fillStyle = 'rgba(0,0,0,0.01)'; packOutline(PK.w, PK.h); ctx.fill(); ctx.shadowBlur = 0;
+  if (!tear) paintPack(coin);
+  else {
+    const hx = K.p * PK.w, ty = PK.ty;
+    // card back peeking out of the opening
+    ctx.save(); ctx.beginPath(); ctx.rect(-10, -60, PK.w + 20, ty + 64); ctx.clip();
+    ctx.save(); ctx.beginPath(); ctx.rect(0, -60, hx, ty + 62); ctx.clip();
+    RC.drawBack(ctx, PK.w / 2 - 72, ty - 70 * easeOut(K.p * 1.2), 144, G.card); ctx.restore(); ctx.restore();
+    // body (below the cut)
+    ctx.save(); ctx.beginPath(); ctx.rect(-10, ty, PK.w + 20, PK.h); ctx.clip(); paintPack(coin); ctx.restore();
+    tornEdge(K, 0, hx, ty, 1);
+    // intact flap (right of the tear head)
+    ctx.save(); ctx.beginPath(); ctx.rect(hx, -20, PK.w + 20, ty + 20); ctx.clip(); paintPack(coin); ctx.restore();
+    // torn flap peeled up around the tear head
+    const th = Math.min(1.15, 0.1 + K.p * 1.1);
+    ctx.save(); ctx.translate(hx, ty); ctx.rotate(th); ctx.translate(-hx, -ty);
+    ctx.beginPath(); ctx.rect(-20, -20, hx + 20, ty + 20); ctx.clip(); paintPack(coin); tornEdge(K, 0, hx, ty, -1); ctx.restore();
+    // light spilling from the opening
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    const gl = ctx.createRadialGradient(hx / 2, ty, 2, hx / 2, ty, 20 + hx * 0.55); gl.addColorStop(0, 'rgba(255,240,180,' + 0.75 * Math.min(1, K.p * 2) + ')'); gl.addColorStop(1, 'rgba(255,240,180,0)');
+    ctx.fillStyle = gl; ctx.fillRect(-60, ty - 90, PK.w + 120, 140); ctx.restore();
+  }
+  ctx.restore();
+}
+function drawParticles(K) {
+  for (const q of K.parts) {
+    ctx.save(); ctx.translate(q.x, q.y); ctx.rotate(q.rot); ctx.globalAlpha = clamp(q.life / 0.4, 0, 1);
+    if (q.glow) ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = q.col; ctx.fillRect(-q.s, -q.s * 0.5, q.s * 2, q.s); ctx.restore();
+  }
+}
+function drawPackPhase(K) {
+  const c = G.card, coin = c.stats.coin;
+  text('REKT ROCKET', W / 2, 30, 11, GOLD, 'center', 800, false);
+  text(K.phase === 'sealed' ? 'YOUR SCORE CARD' : 'OPENING\u2026', W / 2, 62, 24, '#fff');
+  text(c.stats.practice ? 'practice round pack' : (c.stats.coin + ' round  \u00b7  open it to see your open, close, multiplier & stats'), W / 2, 82, 10, '#8fa3d9', 'center', 600, false);
+  if (K.phase === 'sealed') {
+    drawPackSealed(K);
+    const pulse = 1 + Math.sin(time * 5) * 0.04;
+    ctx.save(); ctx.translate(OL.tear.x + OL.tear.w / 2, OL.tear.y + OL.tear.h / 2); ctx.scale(pulse, pulse); ctx.translate(-OL.tear.w / 2, -OL.tear.h / 2);
+    pill({ x: 0, y: 0, w: OL.tear.w, h: OL.tear.h }, 'rgba(255,210,74,0.16)', GOLD, 2.5); text('TEAR OPEN', OL.tear.w / 2, 27, 18, GOLD, 'center', 800, false); ctx.restore();
+    text('swipe across the pack  \u00b7  or hold  \u00b7  or space', W / 2, 500 + 8, 11, '#7f93c9', 'center', 600, false);
+    if (K.repeat) { pill(OL.skip, 'rgba(255,255,255,0.06)', 'rgba(255,255,255,0.3)', 1.5); text('SKIP', OL.skip.x + OL.skip.w / 2, OL.skip.y + 18, 12, '#cfd8ff', 'center', 800, false); }
+    if (K.p > 0.02) { ctx.fillStyle = 'rgba(255,255,255,0.15)'; rr(PK.x, PK.y + PK.h + 12, PK.w, 5, 2.5); ctx.fill(); ctx.fillStyle = GOLD; rr(PK.x, PK.y + PK.h + 12, PK.w * K.p, 5, 2.5); ctx.fill(); }
+  } else {
+    const t = K.t, hu = packHues(coin);
+    // remaining pack body sinks away; the top strip flies off
+    const e1 = easeOut((t - 0.12) / 0.7), pa = 1 - clamp((t - 0.1) / 0.5, 0, 1);
+    if (pa > 0) {
+      ctx.save(); ctx.globalAlpha = pa; ctx.translate(PK.x, PK.y + e1 * 80);
+      ctx.beginPath(); ctx.rect(-10, PK.ty, PK.w + 20, PK.h); ctx.clip(); paintPack(coin); tornEdge(K, 0, PK.w, PK.ty, 1); ctx.restore();
+    }
+    if (t < 0.9) {
+      ctx.save(); ctx.globalAlpha = 1 - clamp(t / 0.8, 0, 1);
+      ctx.translate(PK.x + PK.w / 2 + t * 220, PK.y + PK.ty / 2 - t * 380 + t * t * 700); ctx.rotate(t * 4.5); ctx.translate(-PK.w / 2, -PK.ty / 2);
+      ctx.beginPath(); ctx.rect(-10, -10, PK.w + 20, PK.ty + 10); ctx.clip(); paintPack(coin); ctx.restore();
+    }
+    // the card rises out, then flips face-up
+    const cw = 150 + 150 * e1, cx0 = W / 2 - cw / 2, ch = cw * 1.5, cy0 = PK.y + 120 + (CARD_BOX.y - PK.y - 120) * e1;
+    const tf = clamp((t - 0.8) / 0.5, 0, 1), sx = Math.max(0.02, Math.abs(Math.cos(tf * Math.PI)));
+    ctx.save(); ctx.globalAlpha = clamp((t - 0.08) / 0.12, 0, 1);
+    ctx.translate(W / 2, cy0 + ch / 2); ctx.scale(sx, 1); ctx.translate(-W / 2, -(cy0 + ch / 2));
+    ctx.shadowColor = tf >= 0.5 ? rarCol(c) : hslc(hu[1], 95, 60); ctx.shadowBlur = 30;
+    if (tf < 0.5) RC.drawBack(ctx, cx0, cy0, cw, c); else RC.drawCard(ctx, c, cx0, cy0, cw, { t: time });
+    ctx.restore();
+  }
+  drawParticles(K);
+  if (K.flash > 0) {
+    const col = rarCol(c), cx = W / 2, cy = CARD_BOX.y + 225;
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = K.flash * 0.7;
+    const g = ctx.createRadialGradient(cx, cy, 10, cx, cy, 380); g.addColorStop(0, col); g.addColorStop(0.35, col); g.addColorStop(1, 'rgba(0,0,0,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    ctx.globalAlpha = K.flash * 0.5; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+    for (let i = 0; i < 14; i++) { const a = i / 14 * Math.PI * 2 + time * 0.4, r0 = 40 + (1 - K.flash) * 200, r1 = r0 + 90 + rankOf(c) * 40; ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); ctx.stroke(); }
+    ctx.restore();
+    if (K.t > 1.0) text(c.rarity.toUpperCase() + (c.rekt ? ' \u00b7 REKT' : '') + '!', W / 2, CARD_BOX.y + 470 + 20, 22 + rankOf(c) * 2, rarCol(c));
+  }
+}
+function drawCardPhase(K) {
+  const c = G.card, k = clamp(K.t / 0.3, 0, 1);
+  text('YOUR SCORE CARD', W / 2, 26, 10, '#8fa3d9', 'center', 800, false);
+  RC.drawCard(ctx, c, CARD_BOX.x, CARD_BOX.y, CARD_BOX.w, { t: time, tx: K.cx || 0, ty: K.cy || 0 });
+  ctx.save(); ctx.globalAlpha = k;
+  pill(OL.share, 'rgba(83,242,255,0.14)', '#53f2ff', 2); text('SHARE', OL.share.x + OL.share.w / 2, OL.share.y + 23, 14, '#53f2ff', 'center', 800, false);
+  pill(OL.coll, 'rgba(255,210,74,0.12)', GOLD, 2); text('COLLECTION' + (COLL.n ? ' (' + COLL.n + ')' : ''), OL.coll.x + OL.coll.w / 2, OL.coll.y + 23, 13, GOLD, 'center', 800, false);
+  const p = 1 + Math.sin(time * 5) * 0.03; ctx.save(); ctx.translate(OL.next.x + OL.next.w / 2, OL.next.y + OL.next.h / 2); ctx.scale(p, p);
+  ctx.fillStyle = 'rgba(25,240,160,0.15)'; rr(-OL.next.w / 2, -OL.next.h / 2, OL.next.w, OL.next.h, 24); ctx.fill(); ctx.strokeStyle = GREEN; ctx.lineWidth = 2.5; rr(-OL.next.w / 2, -OL.next.h / 2, OL.next.w, OL.next.h, 24); ctx.stroke();
+  text(bank.bal > 0 ? 'NEXT WAGER' : 'BACK TO THE TABLE', 0, 7, 19, GREEN, 'center', 800, false); ctx.restore();
+  const note = c.stats.practice ? 'PRACTICE card \u2014 not saved to your collection' : c.stats.rolled ? 'round not counted \u2014 card not saved' : 'saved to your collection  \u00b7  legendary & mythic are always kept';
+  text(note, W / 2, 606, 10, '#7f93c9', 'center', 600, false);
+  if (PF.statusT > 0) text(PF.status, W / 2, 622, 11, GREEN, 'center', 700, false);
+  else if (PF.enabled && PF.busy) text('saving score to play.fun\u2026', W / 2, 622, 11, '#8fa3d9', 'center', 700, false);
+  else text("TODAY'S PEAK " + fmt(bank.peak || 0) + '  \u00b7  resets in ' + fmtClock(msToReset()), W / 2, 622, 10, '#5f729f', 'center', 600, false);
+  ctx.restore();
+  if (K.flash > 0) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = K.flash * 0.4; ctx.fillStyle = rarCol(c); ctx.fillRect(0, 0, W, H); ctx.restore(); }
+}
+function drawToast() {
+  if (TOAST.t <= 0) return;
+  const a = clamp(TOAST.t / 0.4, 0, 1); ctx.save(); ctx.globalAlpha = a;
+  ctx.fillStyle = 'rgba(4,6,14,0.92)'; rr(W / 2 - 110, 6, 220, 28, 14); ctx.fill(); ctx.strokeStyle = GREEN; ctx.lineWidth = 1.5; rr(W / 2 - 110, 6, 220, 28, 14); ctx.stroke();
+  text(TOAST.msg, W / 2, 25, 12, GREEN, 'center', 800, false); ctx.restore();
+}
+function drawResult() {
+  const K = G.pack, k = clamp(overT / 0.35, 0, 1);
+  ctx.fillStyle = 'rgba(4,6,14,' + ((K.phase === 'card' ? 0.93 : 0.86) * k) + ')'; ctx.fillRect(0, 0, W, H);
+  if (K.phase === 'card') drawCardPhase(K); else drawPackPhase(K);
+  drawToast();
+}
+
+/* ---- result / pack input ---- */
+function shareCard(card) {
+  card = card || G.card; if (!card || !RC) return;
+  toast('preparing card\u2026', 1.5);
+  RC.share(card).then(r => { toast(r && r.how === 'share' ? 'SHARED \u2713' : r && r.how === 'download' ? 'PNG SAVED \u2713' : 'share cancelled', 2.4); }).catch(() => toast('could not export card', 2.4));
+}
+function packTearZone(x, y) { return x >= PK.x - 24 && x <= PK.x + PK.w + 24 && y >= PK.y - 24 && y <= PK.y + PK.h + 24; }
+function overDown(x, y, e) {
+  const K = G.pack; audioInit();
+  if (K.phase === 'sealed') {
+    if (inRect(OL.tear, x, y)) { K.auto = true; sfx.chip(); return; }
+    if (K.repeat && inRect(OL.skip, x, y)) { packSkipNow(); return; }
+    if (packTearZone(x, y)) { K.held = true; K.moved = false; K.holdT = 0; K.startX = x; K.startP = K.p; K.pid = e && e.pointerId; }
+  } else if (K.phase === 'reveal') { if (K.repeat) packSkipNow(); }
+  else if (K.t > 0.35) {
+    if (inRect(OL.share, x, y)) shareCard(); else if (inRect(OL.coll, x, y)) openCollection('over'); else if (inRect(OL.next, x, y)) enterCoin();
+    else if (x >= CARD_BOX.x && x <= CARD_BOX.x + CARD_BOX.w && y >= CARD_BOX.y && y <= CARD_BOX.y + 450) { K.tilting = true; overMove(x, y, e); }
+  }
+}
+function overMove(x, y) {
+  const K = G.pack; if (!K) return;
+  if (K.phase === 'sealed' && K.held) {
+    const dx = Math.abs(x - K.startX); if (dx > 14) K.moved = true;
+    if (K.moved) { const np = Math.min(1, K.startP + dx / (PK.w * 0.75)); if (np > K.p) tearAdvance(np - K.p); }
+  } else if (K.phase === 'card' && K.tilting) { K.tx = clamp((x - W / 2) / 150, -1, 1); K.ty = clamp((y - (CARD_BOX.y + 225)) / 225, -1, 1); }
+}
+function overUp() { const K = G.pack; if (K) { if (K.phase === 'sealed' && K.held && K.moved && K.p >= 0.7) K.auto = true; K.held = false; K.tilting = false; } }
+function packKey(k, e) {
+  const K = G.pack; if (!K) { if ((k === ' ' || k === 'enter') && overT > 0.4) enterCoin(); return; }
+  if (K.phase === 'sealed') { if (k === ' ' || k === 'enter' || k === 'arrowright') { K.auto = true; sfx.chip(); } else if (k === 's' && K.repeat) packSkipNow(); }
+  else if (K.phase === 'reveal') { if (K.repeat && (k === ' ' || k === 'enter')) packSkipNow(); }
+  else if (K.t > 0.5) { if (k === ' ' || k === 'enter') enterCoin(); else if (k === 's') shareCard(); else if (k === 'c') openCollection('over'); }
+}
+
+/* ---- collection gallery ---- */
+function openCollection(from) {
+  audioInit(); COLL.from = from; COLL.scroll = 0; COLL.pressed = false; COLL.cards = RC.list(COLL.sort); COLL.n = RC.load().length; state = 'collection'; sfx.chip();
+}
+function collBack() { state = COLL.from === 'over' && G.card ? 'over' : 'title'; if (state === 'title') G = newGame(); }
+function collLayout() {
+  const cols = 3, tw = 104, th = 156, gx = 10, gy = 12, x0 = (W - (cols * tw + (cols - 1) * gx)) / 2, y0 = COLL.top + 4;
+  return COLL.cards.map((c, i) => ({ c, i, x: x0 + (i % cols) * (tw + gx), y: y0 + Math.floor(i / cols) * (th + gy) - COLL.scroll, w: tw, h: th }));
+}
+const collMax = () => Math.max(0, Math.ceil(COLL.cards.length / 3) * 168 - (H - COLL.top - 12));
+function collSort(id) { COLL.sort = id; COLL.cards = RC.list(id); COLL.scroll = 0; sfx.chip(); }
+function exportCollection() {
+  try {
+    const blob = new Blob([RC.exportJSON()], { type: 'application/json' }), url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = 'rekt-rocket-collection.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast('EXPORTED ' + RC.load().length + ' CARDS \u2713', 2.4);
+  } catch (e) { toast('export failed', 2); }
+}
+function viewCard(i) { if (!COLL.cards.length) return; COLL.sel = (i + COLL.cards.length) % COLL.cards.length; COLL.tilting = false; state = 'cardview'; sfx.flip(); }
+function collDown(x, y) { COLL.pressed = true; COLL.moved = 0; COLL.y0 = y; COLL.s0 = COLL.scroll; }
+function collMove(x, y) { if (!COLL.pressed) return; const dy = y - COLL.y0; COLL.moved = Math.max(COLL.moved, Math.abs(dy)); if (COLL.moved > 6) COLL.scroll = clamp(COLL.s0 - dy, 0, collMax()); }
+function collUp(x, y) {
+  if (!COLL.pressed) return; COLL.pressed = false; if (COLL.moved > 8) return;
+  if (inRect(COLL.back, x, y)) { collBack(); return; }
+  for (const s of COLL.sorts) if (inRect(s, x, y)) { collSort(s.id); return; }
+  if (inRect(COLL.exp, x, y)) { exportCollection(); return; }
+  if (y < COLL.top) return;
+  const hit = collLayout().find(t => x >= t.x && x <= t.x + t.w && y >= t.y && y <= t.y + t.h);
+  if (hit) viewCard(hit.i);
+}
+function drawCollection() {
+  ctx.fillStyle = 'rgba(4,6,14,0.9)'; ctx.fillRect(0, 0, W, H);
+  text('COLLECTION', W / 2, 34, 22, '#fff');
+  const cnt = {}; COLL.cards.forEach(c => cnt[c.rarity] = (cnt[c.rarity] || 0) + 1);
+  text(COLL.cards.length + ' card' + (COLL.cards.length === 1 ? '' : 's') + '  \u00b7  ' + ['mythic', 'legendary', 'epic', 'rare', 'common'].filter(r => cnt[r]).map(r => cnt[r] + ' ' + r).join('  \u00b7  '), W / 2, 50, 9, '#8fa3d9', 'center', 700, false);
+  pill(COLL.back, 'rgba(255,255,255,0.06)', 'rgba(255,255,255,0.3)', 1.5); text('\u2190 BACK', COLL.back.x + COLL.back.w / 2, COLL.back.y + 19, 12, '#cfd8ff', 'center', 800, false);
+  COLL.sorts.forEach(s => { const on = COLL.sort === s.id; pill(s, on ? 'rgba(255,210,74,0.2)' : 'rgba(255,255,255,0.05)', on ? GOLD : 'rgba(255,255,255,0.25)', 1.5); text(s.t, s.x + s.w / 2, s.y + 16, 10, on ? GOLD : '#9fb3e8', 'center', 800, false); });
+  pill(COLL.exp, 'rgba(83,242,255,0.1)', '#53f2ff', 1.5); text('EXPORT JSON', COLL.exp.x + COLL.exp.w / 2, COLL.exp.y + 16, 10, '#53f2ff', 'center', 800, false);
+  ctx.save(); ctx.beginPath(); ctx.rect(0, COLL.top, W, H - COLL.top); ctx.clip();
+  if (!COLL.cards.length) {
+    text('No cards yet', W / 2, 300, 20, '#cfd8ff'); text('Finish a wagered round and rip open your first pack.', W / 2, 326, 12, '#8fa3d9', 'center', 600, false);
+  }
+  for (const t of collLayout()) {
+    if (t.y > H || t.y + t.h < COLL.top) continue;
+    ctx.save(); ctx.shadowColor = rarCol(t.c); ctx.shadowBlur = rankOf(t.c) >= 3 ? 12 : 0;
+    RC.drawCard(ctx, t.c, t.x, t.y, t.w, { t: time * 0.7 }); ctx.restore();
+  }
+  ctx.restore();
+  const mx = collMax(); if (mx > 0) { const bh = (H - COLL.top - 12) * ((H - COLL.top - 12) / (mx + H - COLL.top - 12)); ctx.fillStyle = 'rgba(255,255,255,0.25)'; rr(W - 5, COLL.top + 4 + (COLL.scroll / mx) * (H - COLL.top - 20 - bh), 3, bh, 1.5); ctx.fill(); }
+  text('tap a card to view  \u00b7  drag to scroll  \u00b7  legendary & mythic are never removed', W / 2, 636, 9, '#5f729f', 'center', 600, false);
+  drawToast();
+}
+function drawCardView() {
+  const c = COLL.cards[COLL.sel]; if (!c) { state = 'collection'; return; }
+  ctx.fillStyle = 'rgba(4,6,14,0.93)'; ctx.fillRect(0, 0, W, H);
+  text((COLL.sel + 1) + ' / ' + COLL.cards.length, W / 2, 26, 10, '#8fa3d9', 'center', 800, false);
+  const tx = COLL.tilting ? COLL.tx : Math.sin(time * 0.9) * 0.35, ty = COLL.tilting ? COLL.ty : Math.cos(time * 0.7) * 0.25;
+  RC.drawCard(ctx, c, CARD_BOX.x, CARD_BOX.y, CARD_BOX.w, { t: time, tx, ty });
+  pill(OL.coll, 'rgba(255,255,255,0.06)', 'rgba(255,255,255,0.3)', 2); text('\u2190 BACK', OL.coll.x + OL.coll.w / 2, OL.coll.y + 23, 14, '#cfd8ff', 'center', 800, false);
+  pill(OL.share, 'rgba(83,242,255,0.14)', '#53f2ff', 2); text('SHARE', OL.share.x + OL.share.w / 2, OL.share.y + 23, 14, '#53f2ff', 'center', 800, false);
+  if (COLL.cards.length > 1) { text('\u2039', 15, 278, 34, '#cfd8ff', 'center', 800, false); text('\u203a', W - 15, 278, 34, '#cfd8ff', 'center', 800, false); }
+  text('#' + c.id.replace('#', '') + '  \u00b7  ' + c.rarity.toUpperCase(), W / 2, 560, 11, rarCol(c), 'center', 800, false);
+  drawToast();
+}
+function viewDown(x, y) {
+  if (inRect(OL.coll, x, y)) { state = 'collection'; return; }
+  if (inRect(OL.share, x, y)) { shareCard(COLL.cards[COLL.sel]); return; }
+  if (COLL.cards.length > 1 && x < 30 && y > 200 && y < 340) { viewCard(COLL.sel - 1); return; }
+  if (COLL.cards.length > 1 && x > W - 30 && y > 200 && y < 340) { viewCard(COLL.sel + 1); return; }
+  if (x >= CARD_BOX.x && x <= CARD_BOX.x + CARD_BOX.w && y >= CARD_BOX.y && y <= CARD_BOX.y + 450) { COLL.tilting = true; viewMove(x, y); }
+}
+function viewMove(x, y) { if (COLL.tilting) { COLL.tx = clamp((x - W / 2) / 150, -1, 1); COLL.ty = clamp((y - (CARD_BOX.y + 225)) / 225, -1, 1); } }
+function uiDown(x, y, e) { if (state === 'over') overDown(x, y, e); else if (state === 'collection') collDown(x, y); else if (state === 'cardview') viewDown(x, y); }
+function uiMove(x, y, e) { if (state === 'over') overMove(x, y, e); else if (state === 'collection') collMove(x, y); else if (state === 'cardview') viewMove(x, y); }
+function uiUp(x, y) { if (state === 'over') overUp(); else if (state === 'collection') collUp(x, y); else if (state === 'cardview') COLL.tilting = false; }
+function cardsKey(k) {
+  if (state === 'collection') {
+    if (k === 'escape' || k === 'backspace') collBack(); else if (k === 'arrowdown') COLL.scroll = clamp(COLL.scroll + 120, 0, collMax()); else if (k === 'arrowup') COLL.scroll = clamp(COLL.scroll - 120, 0, collMax());
+    else if (k === 'enter' && COLL.cards.length) viewCard(0);
+    return true;
+  }
+  if (state === 'cardview') {
+    if (k === 'escape' || k === 'backspace') state = 'collection'; else if (k === 'arrowleft') viewCard(COLL.sel - 1); else if (k === 'arrowright') viewCard(COLL.sel + 1); else if (k === 's') shareCard(COLL.cards[COLL.sel]);
+    return true;
+  }
+  return false;
+}
+cv.addEventListener('wheel', e => { if (state === 'collection') { e.preventDefault(); COLL.scroll = clamp(COLL.scroll + e.deltaY, 0, collMax()); } }, { passive: false });
 
 /* ───────────────────────── main loop ───────────────────────── */
 let last = performance.now(), lastDayCheck = 0;
@@ -1443,9 +1878,10 @@ function frame(now) {
   if (PF.statusT > 0) PF.statusT -= dt;
   if (state === 'play') update(dt);
   else if (state === 'title' || state === 'bet' || state === 'coin') { demoUpdate(dt); }
-  else if (state === 'over') { overT += dt; G.shake = Math.max(0, G.shake - dt * 40); G.flash = Math.max(0, G.flash - dt * 1.6); G.cands.forEach(c => c.y += speed() * dt * 0.15); }
+  else if (state === 'collection' || state === 'cardview') { if (COLL.from === 'title') demoUpdate(dt); else G.cands.forEach(c => c.y += speed() * dt * 0.15); if (TOAST.t > 0) TOAST.t -= dt; }
+  else if (state === 'over') { overT += dt; if (TOAST.t > 0) TOAST.t -= dt; if (resultActive()) packUpdate(dt); G.shake = Math.max(0, G.shake - dt * 40); G.flash = Math.max(0, G.flash - dt * 1.6); G.cands.forEach(c => c.y += speed() * dt * 0.15); }
   if (state !== 'pause') updateFx(dt);
-  const sp = state === 'pause' ? 0 : (state === 'over' ? 60 : speed());
+  const sp = state === 'pause' ? 0 : (state === 'over' || state === 'collection' || state === 'cardview' ? 60 : speed());
   ctx.setTransform(cv.width / W, 0, 0, cv.height / H, 0, 0);
   const sh = G.shake; ctx.save(); if (sh > 0) ctx.translate(rand(-sh, sh) * 0.6, rand(-sh, sh) * 0.6);
   drawBackground(sp, state === 'pause' ? 0 : dt);
@@ -1456,7 +1892,7 @@ function frame(now) {
   // vignette
   const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, H * 0.75); v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,0.45)'); ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
   if (state === 'play' || state === 'pause') drawHUD();
-  if (state === 'title') drawTitle(); else if (state === 'coin') drawCoinSelect(); else if (state === 'bet') drawBet(); else if (state === 'over') drawOver(); else if (state === 'pause') drawPause();
+  if (state === 'title') drawTitle(); else if (state === 'coin') drawCoinSelect(); else if (state === 'bet') drawBet(); else if (state === 'over') drawOver(); else if (state === 'collection') drawCollection(); else if (state === 'cardview') drawCardView(); else if (state === 'pause') drawPause();
 }
 // title screen: falling candles only
 let demoT = 0;
@@ -1474,7 +1910,7 @@ let drag = null;
 function tapAction() {
   audioInit();
   if (state === 'title') enterCoin();
-  else if (state === 'over' && overT > 0.4) enterCoin();
+  else if (state === 'over' && overT > 0.4 && !resultActive()) enterCoin();
   else if (state === 'pause') togglePause();
 }
 cv.addEventListener('pointerdown', e => {
@@ -1483,17 +1919,20 @@ cv.addEventListener('pointerdown', e => {
   if (state === 'coin') { coinPointer(x, y); return; }
   if (state === 'bet') { betPointer(x, y, true); return; }
   if (state === 'play' && inRect(CASH_R, x, y)) { cashPress(); return; }
+  if (state === 'over' || state === 'collection' || state === 'cardview') { uiDown(x, y, e); return; }
+  if (state === 'title' && RC && inRect(TL.coll, x, y)) { openCollection('title'); return; }
   drag = { id: e.pointerId, x0: x, p0: G.px, type: e.pointerType };
   tapAction();
   if (state === 'play') { drag.p0 = G.px; drag.x0 = x; if (e.pointerType === 'mouse') G.target = x; }
 });
 cv.addEventListener('pointermove', e => {
+  if (state === 'over' || state === 'collection' || state === 'cardview') { uiMove(toLogicalX(e), toLogicalY(e), e); return; }
   if (state === 'bet') { if (BET.drag) betPointer(toLogicalX(e), toLogicalY(e), false); return; }
   if (state !== 'play') return; const x = toLogicalX(e);
   if (e.pointerType === 'mouse') G.target = x;                   // mouse: follow cursor
   else if (drag && drag.id === e.pointerId) G.target = drag.p0 + (x - drag.x0) * 1.15;   // touch: relative drag
 });
-const endDrag = e => { BET.drag = false; if (drag && drag.id === e.pointerId) drag = null; };
+const endDrag = e => { if (state === 'over' || state === 'collection' || state === 'cardview') uiUp(toLogicalX(e), toLogicalY(e)); BET.drag = false; if (drag && drag.id === e.pointerId) drag = null; };
 cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', endDrag);
 addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
@@ -1513,6 +1952,9 @@ addEventListener('keydown', e => {
     if (k === 'enter' || k === ' ') { if (!e.repeat) confirmCoin(); return; }
     if (k === 'escape') { state = 'title'; return; }
   }
+  if (state === 'over' && !e.repeat) { if (k === ' ' || k === 'enter' || k === 'arrowright' || k === 's' || k === 'c') { packKey(k, e); return; } }
+  if ((state === 'collection' || state === 'cardview') && cardsKey(k)) return;
+  if (state === 'title' && k === 'c' && RC) { openCollection('title'); return; }
   if (state === 'play' && k === 'c' && !e.repeat) { cashPress(); return; }
   if (k === 'arrowleft' || k === 'a') keys.l = true; if (k === 'arrowright' || k === 'd') keys.r = true;
   if (e.repeat) return;
@@ -1533,6 +1975,7 @@ window.__pd = {
   FEED, pRed, baseRed, setCoin, coinChipBoxes, feedApplyPrice, feedMock, feedGoOffline, LIVE_MARKER, PRO_MARKER, LIFE_MARKER, LEV_MARKER, REKT_MARKER, SPEED_MARKER, qof,
   get bank() { return bank; }, BET, BL, CL, CASH_R, enterCoin, confirmCoin, enterBet, startRound, endRound, cashOut, cashPress, checkDay, switchIdentity, setStake, addMult, hit, lifeCap, redLoss, growth, levGain, trapLoss, spawnRow, spawnCage100, spawn10x, planCage100, validateCagePlan, laneClearance, gapClearance, pathNeed, pickTrapLev, momUnit, isGreen, hash53, bankSave, bankLoad, addCand, COLS, CW,
   speed, speedTarget, tickSpeedF, speedMult, moveBoost, latSpeed, baseFall, planFallSpeed, cageRowDy, lev100Ready, rowInterval,
+  RC, CARDS_MARKER, PK, OL, TL, COLL, TOAST, packSkip, packSkipNow, packUpdate, tearAdvance, packFinish, openCollection, collBack, collLayout, collSort, viewCard, shareCard, exportCollection, cardStatsFromRound, cardsAtRoundEnd, priceNow, packsOpened, pfRunQueued, collRefresh,
   setClock(ms) { clockOffset = ms; }, msToReset, utcDay, fmt, bankKey,
   consts: { START_BANK, BANK_CAP, M_START, M_CAP, CAP_AT, M_GREEN, M_GREEN_PCT, M_WHALE, M_WHALE_PCT, M_RED_FLAT, M_RED_FRAC, M_RUG, M_RUG_PCT, M_CLOSE, M_BULLSTART, M_BULL_PCT, M_DRAIN, LEV_ADD, LEV_PCT, LEV_P3, LEV_P10, LEV_PTRAP, LEV_P100, PATH_PAD, LAT_PAD, LAT_BASE, MOVE_BOOST_K, SPEED_KNEE, SPEED_MAX, SPEED_EASE_DOWN, SPEED_EASE_UP, CAGE_ROWS, CAGE_FALL, CAGE_GAP_W, CAGE_RED_W, LEV100_T0, LEV100_TSPAN, LEV100_RM, LEV100_STREAK }
 };

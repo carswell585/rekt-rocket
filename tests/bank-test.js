@@ -43,6 +43,7 @@ const clickLogical = async (page, x, y) => {
   await page.mouse.click(r.l + x / 360 * r.w, r.t + y / 640 * r.h);
 };
 const S = (page, fn) => page.evaluate(fn);
+const skipPack = (page) => page.evaluate(() => { if (window.__pd.state === 'over' && window.__pd.G.pack) window.__pd.packSkip(); });
 const freezeNoon = async (page) => page.evaluate(() => {
   const now = Date.now();
   const start = Math.floor(now / 86400000) * 86400000;
@@ -115,7 +116,7 @@ const freezeNoon = async (page) => page.evaluate(() => {
   ok('payout = floor(stake × multiplier) credited', st.payout === Math.floor(250 * (await S(page, () => window.__pd.G.final))) && st.bal === before + st.payout, { before, st });
   await page.waitForTimeout(900); await page.screenshot({ path: path.join(shots, 'wager-4-result.png') });
 
-  const openCoin = async () => { await page.keyboard.press('Enter'); await page.waitForTimeout(280); return S(page, () => ({ st: window.__pd.state, coin: window.__pd.FEED.coin })); };
+  const openCoin = async () => { await skipPack(page); await page.keyboard.press('Enter'); await page.waitForTimeout(280); return S(page, () => ({ st: window.__pd.state, coin: window.__pd.FEED.coin })); };
   const clickRow = async (id) => {
     const r = await page.evaluate((id) => { const b = window.__pd.CL.rows.find(r => r.id === id); return { x: b.x + b.w / 2, y: b.y + b.h / 2 }; }, id);
     await clickLogical(page, r.x, r.y); await page.waitForTimeout(200);
@@ -212,7 +213,7 @@ const freezeNoon = async (page) => page.evaluate(() => {
   await S(page, () => window.__pd.enterBet()); const allin = await S(page, () => { window.__pd.setStake(window.__pd.bank.bal); window.__pd.startRound(); window.__pd.G.rm = 0; window.__pd.endRound('dead'); return { bal: window.__pd.bank.bal, st: window.__pd.state }; });
   ok('all-in at 0.00x busts the bankroll to 0', allin.bal === 0, allin);
   await page.waitForTimeout(900); await page.screenshot({ path: path.join(shots, 'wager-5-bust-result.png') });
-  await page.keyboard.press('Enter'); await page.waitForTimeout(300);
+  await skipPack(page); await page.keyboard.press('Enter'); await page.waitForTimeout(300);
   ok('after bust, NEXT opens the coin select', (await S(page, () => window.__pd.state)) === 'coin');
   await page.keyboard.press('Enter'); await page.waitForTimeout(300);
   ok('after coin confirm, betting is in practice mode', (await S(page, () => window.__pd.state)) === 'bet');
@@ -252,7 +253,7 @@ const freezeNoon = async (page) => page.evaluate(() => {
   await page.goto(url + '?gameId=test-game-id'); await page.evaluate(() => localStorage.clear()); await page.reload(); await page.waitForTimeout(900);
   const idSt = await S(page, () => ({ id: window.__pd.bank.id, bal: window.__pd.bank.bal }));
   ok('play.fun player ID adopted as the identity', idSt.id === 'pf-player_test_1' && idSt.bal === 1000, idSt);
-  const sdkRound = async (stake, rm) => { await page.evaluate(({ stake, rm }) => { window.__pd.enterBet(); window.__pd.setStake(stake); window.__pd.startRound(); window.__pd.G.rm = rm; window.__pd.endRound('cash'); }, { stake, rm }); };
+  const sdkRound = async (stake, rm) => { await page.evaluate(({ stake, rm }) => { window.__pd.enterBet(); window.__pd.setStake(stake); window.__pd.startRound(); window.__pd.G.rm = rm; window.__pd.endRound('cash'); window.__pd.packSkip(); }, { stake, rm }); };
   await sdkRound(1000, 1.5);                         // bal 1500 → peak 1500 → submit 1500
   await page.waitForTimeout(2500);
   await sdkRound(500, 2.0);                          // bal 1000+... = 1500-500+1000 = 2000 → delta 500
