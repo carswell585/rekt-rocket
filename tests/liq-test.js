@@ -181,11 +181,11 @@ const start = (page, stake) => S(page, (stake) => { const pd = window.__pd; pd.e
       const right = out.filter(r => r.pickRes === 'right').length / n;
       return { n, loss, win, even: 1 - loss - win, liq, avgReturn: +avgReturn.toFixed(3), rightCalls: +right.toFixed(3), reasons, meanT: +(out.reduce((a, r) => a + r.t, 0) / n).toFixed(1) };
     };
-    const tc = () => 8 + Math.random() * 22, sk = () => 10 + Math.random() * 20;
+    const tc = () => 1.5 + Math.random() * 2.5, sk = () => 2 + Math.random() * 6;
     return { typical: run('typical', 320, { cash: tc }), typicalAware: run('typical', 160, { cash: tc, aware: true }), idle: run('idle', 120), skilled: run('skilled', 160, { cash: sk, aware: true }) };
   }, { AI });
   console.log('CALIBRATION', JSON.stringify(calib));
-  ok('typical human bot (250ms delay, imperfect aim, cashes at 8–30x LEV, random long/short call, ignores price): loses its round 45–65% of the time', calib.typical.loss >= 0.45 && calib.typical.loss <= 0.65, calib.typical);
+  ok('typical human bot (250ms delay, imperfect aim, cashes at 1.5–4x LEV, random long/short call, ignores price): loses its round 45–65% of the time', calib.typical.loss >= 0.45 && calib.typical.loss <= 0.65, calib.typical);
   ok('typical bot: average return per wager is near 1.0 (0.80–1.05) — the call is luck, so no free money', calib.typical.avgReturn >= 0.80 && calib.typical.avgReturn <= 1.05, calib.typical.avgReturn);
   ok('idle bot (never moves) is wiped: average return < 0.70 and it is liquidated or rugged often', calib.idle.avgReturn < 0.70 && calib.idle.liq + (calib.idle.reasons.dead || 0) / calib.idle.n >= 0.5, calib.idle);
   ok('skilled price-aware bot (cashes only while its call is winning) wins ≥ 55% and clearly more than the typical bot', calib.skilled.win >= 0.55 && calib.skilled.win >= calib.typical.win + 0.05, { skilled: calib.skilled.win, typical: calib.typical.win });

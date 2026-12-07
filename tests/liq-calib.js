@@ -50,7 +50,7 @@ const AI = require('./liq-ai');
         meanT: +(out.reduce((a, r) => a + r.t, 0) / n).toFixed(1), calms: +(out.reduce((a, r) => a + (r.calms || 0), 0) / n).toFixed(2)
       };
     };
-    const CASH_T = (TUNE && TUNE.cashT) || [8 * pd.LEV_UNIT, 30 * pd.LEV_UNIT], CASH_S = (TUNE && TUNE.cashS) || [10 * pd.LEV_UNIT, 30 * pd.LEV_UNIT]; if (TUNE) { delete TUNE.cashT; delete TUNE.cashS; }
+    const CASH_T = (TUNE && TUNE.cashT) || [15 * pd.GREEN_UNIT, 40 * pd.GREEN_UNIT], CASH_S = (TUNE && TUNE.cashS) || [20 * pd.GREEN_UNIT, 80 * pd.GREEN_UNIT]; if (TUNE) { delete TUNE.cashT; delete TUNE.cashS; }
     const typN = nArg, idN = Math.max(80, Math.floor(nArg * 0.4)), skN = Math.max(80, Math.floor(nArg * 0.5));
     const tc = () => CASH_T[0] + Math.random() * (CASH_T[1] - CASH_T[0]), sc = () => CASH_S[0] + Math.random() * (CASH_S[1] - CASH_S[0]);
     return {

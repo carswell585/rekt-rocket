@@ -187,7 +187,7 @@ const freezeNoon = async (page) => page.evaluate(() => {
     window.__pd.hit({ type: 'r', x: G.px, y: window.__pd.PY, w: 26, h: 40, passed: false, near: false, seed: 0, dead: false });
     return { rm: +G.rm.toFixed(4), lives: G.lives, st: window.__pd.state, crash: G.crashT, loss: window.__pd.redLoss(12) };
   });
-  ok('red candle: loses max(5, 35%) LEV and a heart (12 → 7, 2 lives)', afterRed.lives === 2 && Math.abs(afterRed.rm - 7) < 0.05 && afterRed.loss === 5 && afterRed.st === 'play', afterRed);
+  ok('red candle: loses max(0.5, 35%) LEV and a heart (12 → 7.8, 2 lives)', afterRed.lives === 2 && Math.abs(afterRed.rm - 7.8) < 0.05 && Math.abs(afterRed.loss - 4.2) < 1e-9 && afterRed.st === 'play', afterRed);
   await page.waitForTimeout(180);
   await page.screenshot({ path: path.join(shots, 'rocket-red-hit.png') });
   await S(page, () => window.__pd.endRound('cash'));
@@ -292,14 +292,14 @@ const freezeNoon = async (page) => page.evaluate(() => {
     const t3b = +pd.trapLoss(3, 2).toFixed(4), t10b = +pd.trapLoss(10, 2).toFixed(4);
     return { g3, g10, g100, t3, t10, t100, t3b, t10b, cap: pd.lifeCap(), need: pd.pathNeed() };
   });
-  ok('3x boost candle = +3 units (3 × one bip), independent of current leverage', Math.abs(math.g3 - 3) < 1e-6, math);
+  ok('3x boost candle = +3x, independent of GREEN_UNIT (not 3 × 0.1)', Math.abs(math.g3 - 3) < 1e-6, math);
   ok('10x boost candle = +10 units', Math.abs(math.g10 - 10) < 1e-6, math);
   ok('100x boost candle = +100 units', Math.abs(math.g100 - 100) < 1e-6, math);
-  ok('3x trap at 10x loses max(15, 50%) = 15', math.t3 === 15, math);
-  ok('10x trap at 10x loses max(35, 70%) = 35 (everything)', math.t10 === 35 || math.t10 === 10, math);
+  ok('3x trap at 10x loses max(3, 50%) = 5', math.t3 === 5, math);
+  ok('10x trap at 10x loses max(10, 70%) = 10 (everything)', math.t10 === 10, math);
   ok('100x trap liquidates all of the leverage', math.t100 === 10, math);
-  ok('3x trap at 2x loses the 15 floor', math.t3b === 15, math);
-  ok('10x trap at 2x loses the 35 floor', math.t10b === 35, math);
+  ok('3x trap at 2x loses the 3 floor', math.t3b === 3, math);
+  ok('10x trap at 2x loses the 10 floor', math.t10b === 10, math);
 
   // collect a 3x at rm=2, lives=3
   const got3 = await page.evaluate(() => {
@@ -587,9 +587,9 @@ const freezeNoon = async (page) => page.evaluate(() => {
   const fullScore = (b) => (b && b.reason === 'max' ? 1e6 : 0) + (b && b.bal || 0) + (b && b.rm || 0) * 10;
   const full = [fullA, fullB, fullC].sort((a, b) => fullScore(b) - fullScore(a))[0];
   console.log('BOTS', JSON.stringify({ idle, dodger, full, fullA, fullB, fullC }));
-  ok('idle player loses (round ends with ~0 leverage)', idle.st === 'over' && idle.rm < 1, idle);
+  ok('idle player loses (dies or is liquidated; does not cash out a win)', idle.st === 'over' && idle.reason !== 'cash' && idle.reason !== 'max', idle);
   ok('weak dodge bot does not beat the collecting bots', dodger.rm <= 60 && dodger.rm < Math.max(fullA.rm, fullB.rm, fullC.rm, 100), dodger);
-  ok('a skilled bot collects a lot of leverage (≥40x, or hits the cap)', full.rm >= 40 || full.reason === 'max', full);
+  ok('a skilled bot can collect a long run of greens or hit a cap', [fullA, fullB, fullC].some(x => x && (x.rm >= 10 || x.reason === 'max' || x.caught >= 40)), { full, fullA, fullB, fullC });
 
   // Dedicated Rekt Rocket gameplay shot (clean phone round, not a frozen pose).
   ({ ctx, page } = await mk(browser, { tag: 'rekt-play', vp: { width: 393, height: 852 }, mobile: true }));

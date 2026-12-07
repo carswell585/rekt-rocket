@@ -15,19 +15,21 @@ const START_BANK = 1000;          // daily bankroll per player, resets 00:00 UTC
 const BANK_CAP = 500000;          // table limit on the daily balance
 const M_START = 0, M_CAP = 100;   // LEVERAGE (internally still 'rm'): starts at 0x, absolute max 100x (3 lives); see lifeCap()
 const CAP_AT = [0, 10, 50, 100];  // max leverage by remaining lives: 1→10x, 2→50x, 3→100x
-// LEVERAGE is collected in units of one 'bip' (LEV_UNIT, config.js). A normal green = +1 unit; 3x / 10x / 100x boost candles = +3 / +10 / +100 units.
-const LEV_UNIT = (() => { const k = +CFG.LEV_UNIT; return isFinite(k) && k > 0 && k <= 10 ? k : 1; })();
-const M_GREEN = LEV_UNIT, M_GREEN_PCT = 0;                // +1 unit (× streak gain)
-const M_WHALE = 6 * LEV_UNIT, M_WHALE_PCT = 0;            // whale = 6 greens
-const M_RED_FLAT = 5 * LEV_UNIT, M_RED_FRAC = 0.35;       // red hits take max(5 units, 35% of current leverage)
-const M_RUG = 7 * LEV_UNIT, M_RUG_PCT = 0;
-const M_CLOSE = 0.15 * LEV_UNIT, M_BULLSTART = 6 * LEV_UNIT, M_BULL_PCT = 0, M_DRAIN = 0.06 * LEV_UNIT;
+// LEVERAGE starts at 0x. A normal green adds GREEN_UNIT (0.1x). Boost candles add a full +3 / +10 / +100, independent of that unit.
+const LEV_UNIT = (() => { const k = +CFG.LEV_UNIT; return isFinite(k) && k > 0 && k <= 10 ? k : 1; })();   // kept at 1; not used for greens or boosts
+const GREEN_UNIT = (() => { const k = +CFG.GREEN_UNIT; return isFinite(k) && k > 0 && k <= 1 ? k : 0.1; })();
+const BOOST = { 3: +CFG.BOOST_3 > 0 ? +CFG.BOOST_3 : 3, 10: +CFG.BOOST_10 > 0 ? +CFG.BOOST_10 : 10, 100: +CFG.BOOST_100 > 0 ? +CFG.BOOST_100 : 100 };
+const M_GREEN = GREEN_UNIT, M_GREEN_PCT = 0;              // +0.1x (× streak gain); 10 greens = 1x
+const M_WHALE = 6 * GREEN_UNIT, M_WHALE_PCT = 0;          // whale = 6 greens = 0.6x
+const M_RED_FLAT = 5 * GREEN_UNIT, M_RED_FRAC = 0.35;     // red hits take max(0.5x, 35% of current leverage)
+const M_RUG = 7 * GREEN_UNIT, M_RUG_PCT = 0;
+const M_CLOSE = 0.15 * GREEN_UNIT, M_BULLSTART = 6 * GREEN_UNIT, M_BULL_PCT = 0, M_DRAIN = 0.06 * GREEN_UNIT;
 // Leveraged candles: reward = additive×gainF + current×pct (pct is not streak-scaled).
 // 3x is a juicy bump, 10x a solid jump, 100x a huge leap — life caps still apply.
 // Long / short call, settled as leveraged % of the wager (points only).
 const PICK_MARKER = 'LEVERAGE-CALL-v1';
 const CALM_EVERY = 60, CALM_DUR = 5.5, CALM_LIQ_LEAD = 1.4;   // SAFE ZONE every 60 s of play: ~5.5 s with no candles of any kind
-const LEV_ADD = { 3: 3 * LEV_UNIT, 10: 10 * LEV_UNIT, 100: 100 * LEV_UNIT };   // boost candles: 3x / 10x / 100x of one bip
+const LEV_ADD = { 3: BOOST[3], 10: BOOST[10], 100: BOOST[100] };              // boost candles: full +3 / +10 / +100, not 3×GREEN_UNIT
 const LEV_PCT = { 3: 0, 10: 0, 100: 0 };
 const LEV_P3 = 0.12;          // per normal row, 3x green (easy)
 const LEV_P10 = 0.028;        // per row after 12s, 10x green (uncommon, flanked)
@@ -43,7 +45,7 @@ const SPEED_EASE_DOWN = 1.0;  // seconds time-constant when leverage drops
 const SPEED_EASE_UP = 0.35;   // faster ease-in after a gain
 const LEV_P100 = 0.30;        // per-round chance a 100x cage is even allowed
 const LEV100_T0 = 45, LEV100_TSPAN = 45;  // only after a random time in 45–90s
-const LEV100_RM = 30 * LEV_UNIT, LEV100_STREAK = 12;  // need leverage ≥30x or streak ≥12
+const LEV100_RM = 30 * GREEN_UNIT, LEV100_STREAK = 12;  // need leverage ≥3.0x (≈30 greens or a 3x boost) or streak ≥12
 const CAGE_ROWS = 5, CAGE_FALL = 1.22, CAGE_GAP_W = 2, CAGE_RED_W = 22;
 const BANK_SALT = 'pd1|candles|';
 const LS_COIN = 'pumpdodge_coin_v1';
@@ -617,8 +619,8 @@ function levGain(lev) {
 }
 function trapLoss(lev, rm) {
   if (lev >= 100) return rm || 0;                         // liquidate: drop to 0
-  if (lev >= 10) return Math.max(35 * LEV_UNIT, (rm || 0) * 0.70);   // 10x trap: wipes almost everything
-  return Math.max(15 * LEV_UNIT, (rm || 0) * 0.50);                  // 3x trap
+  if (lev >= 10) return Math.max(BOOST[10], (rm || 0) * 0.70);        // 10x trap: max(10, 70%)
+  return Math.max(BOOST[3], (rm || 0) * 0.50);                       // 3x trap: max(3, 50%)
 }
 function isGreen(c) { return c.type === 'g' || c.type === 'whale' || c.type === 'dia'; }
 function pathNeed() { return 2 * PR + PATH_PAD; }          // 54px at PR=17
@@ -890,14 +892,14 @@ const LIQ_CD = 2.7;               // min seconds between warnings
 const LIQ_WARN_MIN = 0.70, LIQ_WARN_MAX = 1.00;
 const LIQ_MIN_TRAVEL = 0.95;      // min seconds from appear-y to the rocket, given current fall speed
 let LIQ_P0 = 0.18;              // base per-row chance; scaled by time, greed (rm) and falling momentum (retuned 0.22→0.08 with the long/short pick: the wrong-call loss now supplies the other half of the 50/50)
-const LIQ_HOME_RM = 20 * LEV_UNIT;            // slight horizontal drift toward the player starts here
+const LIQ_HOME_RM = 20 * GREEN_UNIT;          // drift starts at ≈20 greens (2.0x)            // slight horizontal drift toward the player starts here
 const LIQ_HOME_SPD = 24;          // max drift, px/s (does not fully track)
 const LIQ_HOME_MAX = 40;          // total drift cap, px (under one column)
 const LIQ_SEQ = 1.55;             // "LIQUIDATED" crash sequence before the pack reveal
 const LIQ_MAX_LIVE = 1;           // at most one live liq candle (plus one pending warning)
 
 function liqTimeF() { return 0.50 + 0.50 * clamp(((G && G.t) || 0) - LIQ_T0, 0, 28) / 28; }
-function liqGreedF() { return 0.60 + 0.80 * clamp(((G && G.rm) || 0) / (20 * LEV_UNIT), 0, 1); }
+function liqGreedF() { return 0.60 + 0.80 * clamp(((G && G.rm) || 0) / (20 * GREEN_UNIT), 0, 1); }
 function liqFallF() { return 1 + 0.40 * Math.max(0, -momUnit()); }
 function liqChance() {
   if (!G || G.t < LIQ_T0) return 0;
@@ -931,7 +933,7 @@ function pickLiqCol() {
   for (let c = 0; c < COLS; c++) if (!bad.has(c) && liqColFree(c)) opts.push(c);
   if (!opts.length) return -1;
   const pcol = clamp(Math.floor(G.px / CW), 0, COLS - 1);
-  const bias = 0.22 + 0.28 * clamp(G.rm / (40 * LEV_UNIT), 0, 1);
+  const bias = 0.22 + 0.28 * clamp(G.rm / (40 * GREEN_UNIT), 0, 1);
   if (opts.includes(pcol) && Math.random() < bias) return pcol;
   return opts[ri(0, opts.length - 1)];
 }
@@ -974,7 +976,7 @@ function tryArmLiq() {
 }
 function steerLiq(c, dt) {
   if (!(G.rm >= LIQ_HOME_RM) || !c || c.dead) return;
-  const max = LIQ_HOME_SPD * clamp(0.4 + (G.rm - LIQ_HOME_RM) / (60 * LEV_UNIT), 0.4, 1);
+  const max = LIQ_HOME_SPD * clamp(0.4 + (G.rm - LIQ_HOME_RM) / (60 * GREEN_UNIT), 0.4, 1);
   const vx = clamp((G.px - c.x) * 1.15, -max, max);
   const next = c.x + vx * dt, origin = c.x0 != null ? c.x0 : c.x;
   if (Math.abs(next - origin) <= LIQ_HOME_MAX) { c.home = (c.home || 0) + (next - c.x); c.x = next; }
@@ -1660,7 +1662,7 @@ function drawBet() {
     }
     const pb = { x: 20, y: 380, w: 320, h: 66 };
     ctx.fillStyle = 'rgba(15,22,40,0.7)'; rr(pb.x, pb.y, pb.w, pb.h, 12); ctx.fill();
-    text('Each green adds +1 leverage (boosts +3 / +10 / +100). Reds cut it hard.', W / 2, 396, 10.5, '#9fb3e8', 'center', 600, false);
+    text('Each green adds +0.1x (10 greens = 1x). Boosts add a full +3 / +10 / +100.', W / 2, 396, 10.5, '#9fb3e8', 'center', 600, false);
     text('Max 100x with 3 lives · 50x with 2 · 10x with 1  (auto cash-out)', W / 2, 412, 11, GOLD, 'center', 700, false);
     text('Points = wager × leverage × % move (right +, wrong −)', W / 2, 428, 11, '#cfd8ff', 'center', 700, false);
     text('Loss capped at −100% of wager · flat = 0 · liquidation = −100%', W / 2, 442, 10.5, '#ff9aa9', 'center', 700, false);
@@ -1672,7 +1674,7 @@ function drawBet() {
   ctx.restore();
   const mom = FEED.hasMomentum, mcol = !mom ? '#9fb3e8' : FEED.smoothed > 0.02 ? C_UP : FEED.smoothed < -0.02 ? C_DN : '#cfd8ff';
   text(FEED.coin + '  ' + fmtPrice(FEED.price) + (mom ? '  ' + fmtPct(FEED.smoothed) : '') + '   ·  change market', W / 2, 92, 11, mcol, 'center', 700, false);
-  text('green +1 LEV (1 bip) · red loses max(5, 35%) · boosts +3 / +10 / +100 · dodge the traps', W / 2, 580, 9, '#6f82b8', 'center', 600, false);
+  text('green +0.1x · red loses max(0.5, 35%) · boosts +3 / +10 / +100 · dodge the traps', W / 2, 580, 9, '#6f82b8', 'center', 600, false);
   text('Stake leaves your bankroll when the round starts.', W / 2, 594, 10, '#6f82b8', 'center', 600, false);
   drawTicker(620);
 }
@@ -2459,7 +2461,7 @@ window.__pd = {
   get state() { return state; }, get G() { return G; }, PF, startRun, W, H, PY, PR,
   skip(t) { G.t += t; }, setBest(v) { best = v; },
   tune(o) { if (o.LIQ_P0 != null) LIQ_P0 = o.LIQ_P0; if (o.RED_EASE != null) RED_EASE = o.RED_EASE; }, FEED, update, pRed, baseRed, setCoin, coinChipBoxes, feedApplyPrice, feedMock, feedGoOffline, LIVE_MARKER, PRO_MARKER, LIFE_MARKER, LEV_MARKER, REKT_MARKER, SPEED_MARKER, LIQ_MARKER, qof,
-  get bank() { return bank; }, BET, BL, CL, CASH_R, enterCoin, confirmCoin, enterPick, setPick, flipPick, enterBet, PL, PICK_MARKER, LEV_UNIT, CALM_EVERY, CALM_DUR, judgePick, settlePayout, pickLive, projected, feedRates, feedTopUp, feedRest, restPrice, fieldClear, calmHold, startRound, endRound, cashOut, cashPress, checkDay, switchIdentity, setStake, addMult, hit, lifeCap, redLoss, growth, levGain, trapLoss, spawnRow, spawnCage100, spawn10x, planCage100, validateCagePlan, laneClearance, gapClearance, pathNeed, pickTrapLev, momUnit, isGreen, hash53, bankSave, bankLoad, addCand, COLS, CW,
+  get bank() { return bank; }, BET, BL, CL, CASH_R, enterCoin, confirmCoin, enterPick, setPick, flipPick, enterBet, PL, PICK_MARKER, LEV_UNIT, GREEN_UNIT, CALM_EVERY, CALM_DUR, judgePick, settlePayout, pickLive, projected, feedRates, feedTopUp, feedRest, restPrice, fieldClear, calmHold, startRound, endRound, cashOut, cashPress, checkDay, switchIdentity, setStake, addMult, hit, lifeCap, redLoss, growth, levGain, trapLoss, spawnRow, spawnCage100, spawn10x, planCage100, validateCagePlan, laneClearance, gapClearance, pathNeed, pickTrapLev, momUnit, isGreen, hash53, bankSave, bankLoad, addCand, COLS, CW,
   speed, speedTarget, tickSpeedF, speedMult, moveBoost, latSpeed, baseFall, planFallSpeed, cageRowDy, lev100Ready, rowInterval,
   liqChance, liqForbiddenCols, pickLiqCol, armLiqWarn, spawnLiqAt, releaseLiq, beginLiq, updateLiqSeq, skipLiqSeq, simRound, liqAppearY, liqTimeF, liqGreedF, liqFallF, steerLiq, tryArmLiq, tickLiqWarns, drawLiqWarns,
   RC, CARDS_MARKER, PK, OL, TL, COLL, TOAST, packSkip, packSkipNow, packUpdate, tearAdvance, packFinish, openCollection, collBack, collLayout, collSort, viewCard, shareCard, exportCollection, cardStatsFromRound, cardsAtRoundEnd, priceNow, packsOpened, pfRunQueued, collRefresh,

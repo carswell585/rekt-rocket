@@ -16,6 +16,13 @@ const RANKS = ['common', 'rare', 'epic', 'legendary', 'mythic'];
 const COIN_COL = { BTC: '#f7931a', ETH: '#8c9eff', SOL: '#19f0a0' };
 const RESULT = { cash: 'CASHED OUT', dead: 'RUGGED', max: '100X CAP', closed: 'MKT CLOSE', liq: 'LIQUIDATED' };
 const PICKRES = ['right', 'wrong', 'flat', 'void'];
+// YOUR CALL wording: WIN if the call was correct, LOSE if it was wrong or the round was liquidated. Flat stays FLAT.
+function callWin(s) { return s.reason !== 'liq' && s.pickRes === 'right'; }
+function callLose(s) { return s.reason === 'liq' || s.pickRes === 'wrong'; }
+function callTag(s) { return callWin(s) ? '\u2713 WIN' : callLose(s) ? '\u2717 LOSE' : s.pickRes === 'flat' ? '\u00B7 FLAT' : ''; }
+function callNote(s) { return callWin(s) ? 'CALL WIN' : callLose(s) ? 'CALL LOSE' : s.pickRes === 'flat' ? 'FLAT' : ''; }
+function callCol(s) { return callWin(s) ? '#26e0a4' : callLose(s) ? '#ff5c70' : '#cfd8ff'; }
+
 
 /* ───────── hashing + seeded randomness ───────── */
 function hash53(str, seed) {
@@ -52,13 +59,14 @@ function normStats(s) {
   if (o.reason === 'liq') o.levPct = -100;
   return o;
 }
-const isRekt = (s) => s.reason === 'liq' || s.liq > 0 || (s.reason === 'dead' && (s.final < 5 || s.net < 0)) || (!s.practice && s.stake > 0 && s.net <= -0.5 * s.stake);
+const isRekt = (s) => s.reason === 'liq' || s.liq > 0 || (s.reason === 'dead' && (s.final < 0.5 || s.net < 0)) || (!s.practice && s.stake > 0 && s.net <= -0.5 * s.stake);
 // rarity is judged on the leverage collected (0–100x; a typical round ends near 20–40x)
+// rarity is judged on the leverage collected (0–100x). A typical greens-only round ends near 1–4x; boosts are what push into rare+ territory.
 function rarityOf(s) {
   if (s.reason === 'max' || s.lev100 > 0 || s.final >= 100) return 'mythic';
-  if (s.final >= 70 || s.peak >= 90) return 'legendary';
-  if (s.final >= 45 || s.peak >= 60 || s.lev10 >= 3) return 'epic';
-  if (s.final >= 22 || s.peak >= 35 || s.lev10 >= 1 || s.bulls >= 1 || s.bestStreak >= 25) return 'rare';
+  if (s.final >= 25 || s.peak >= 50) return 'legendary';
+  if (s.final >= 10 || s.peak >= 20 || s.lev10 >= 3) return 'epic';
+  if (s.final >= 3 || s.peak >= 6 || s.lev10 >= 1 || s.bulls >= 1 || s.bestStreak >= 25) return 'rare';
   return 'common';
 }
 function badgesOf(s) {
@@ -382,13 +390,13 @@ function drawSpark(ctx, card, P, x, y, w, h) {
   ctx.fillStyle = 'rgba(5,8,18,0.72)'; rrPath(ctx, x, y, w, h, 8); ctx.fill(); ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 1; ctx.stroke();
   const called = !!s.pick;
   const upc = s.pricePct == null ? '#9fb3e8' : s.pricePct >= 0 ? '#26e0a4' : '#ff5c70';
-  const rc = s.pickRes === 'right' ? '#26e0a4' : s.pickRes === 'wrong' ? '#ff5c70' : '#cfd8ff';
+  const rc = callCol(s);
   T(ctx, 'OPEN', x + 8, y + 11, 7, '#7f93c9', 'left', 800);
   T(ctx, called ? 'YOUR CALL' : (s.src === 'live' ? 'CHANGE \u00B7 LIVE' : 'CHANGE \u00B7 OFFLINE'), x + w / 2, y + 11, 7, called ? '#9fb3e8' : (s.src === 'live' ? '#19f0a0' : '#7f93c9'), 'center', 800);
   T(ctx, 'CLOSE', x + w - 8, y + 11, 7, '#7f93c9', 'right', 800);
   T(ctx, fmtPrice(s.open), x + 8, y + 24, 12, '#ffffff', 'left', 800, 92);
   if (called) {
-    const pt = (s.pick === 'long' ? '\u25B2 LONG' : '\u25BC SHORT') + (s.pickRes === 'right' ? ' \u2713 RIGHT' : s.pickRes === 'wrong' ? ' \u2717 WRONG' : s.pickRes === 'flat' ? ' \u00B7 FLAT' : '');
+    const pt = (s.pick === 'long' ? '\u25B2 LONG' : '\u25BC SHORT') + (callTag(s) ? ' ' + callTag(s) : '');
     T(ctx, pt, x + w / 2, y + 24, 11, rc, 'center', 900, 96);
   } else T(ctx, s.pricePct == null ? '--' : (s.pricePct >= 0 ? '\u25B2 +' : '\u25BC ') + s.pricePct.toFixed(2) + '%', x + w / 2, y + 24, 12, upc, 'center', 800, 84);
   T(ctx, fmtPrice(s.close), x + w - 8, y + 24, 12, s.pricePct == null ? '#ffffff' : upc, 'right', 800, 92);
@@ -431,7 +439,7 @@ function drawSpark(ctx, card, P, x, y, w, h) {
     const tw = 40, ty = yOpen > cy0 + ch / 2 ? cy0 + 1 : cy0 + ch - 11;
     ctx.fillStyle = 'rgba(255,236,160,0.95)'; rrPath(ctx, mx + 9, ty, tw, 10, 4); ctx.fill();
     T(ctx, long ? '\u25B2 LONG' : '\u25BC SHORT', mx + 9 + tw / 2, ty + 7.6, 7, '#1a1405', 'center', 900, tw - 4);
-    T(ctx, s.pickRes === 'right' ? 'CALL RIGHT' : s.pickRes === 'wrong' ? 'CALL WRONG' : s.pickRes === 'flat' ? 'FLAT' : '', x + w / 2, y + h - 3, 6.8, s.pickRes === 'right' ? '#26e0a4' : s.pickRes === 'wrong' ? '#ff5c70' : '#cfd8ff', 'center', 800, 100);
+    T(ctx, callNote(s), x + w / 2, y + h - 3, 6.8, callCol(s), 'center', 800, 100);
   }
   if (card.path.kind === 'mult') T(ctx, 'LEVERAGE PATH (NO PRICE FEED)', x + w - 8, y + h - 4, 6.5, '#5f729f', 'right', 700);
 }
@@ -479,7 +487,7 @@ function drawMath(ctx, card, P, y0) {
   // step 1
   if (liq) {
     ctx.fillStyle = 'rgba(255,59,92,0.16)'; rrPath(ctx, X0, rr1, 292, BH, 5); ctx.fill();
-    T(ctx, 'LIQUIDATED \u00B7 ' + (s.pickRes === 'right' ? 'CALL WAS RIGHT BUT ' : '') + 'FULL LOSS', X0 + 146, rr1 + 12, 8, '#ff9aa9', 'center', 800, 280);
+    T(ctx, 'LIQUIDATED \u00B7 FULL LOSS', X0 + 146, rr1 + 12, 8, '#ff9aa9', 'center', 800, 280);
     T(ctx, 'LEVERAGE \u2192 0x  =  \u2212100%', X0 + 146, rr1 + 25, 13, R, 'center', 900, 280);
   } else {
     eqBox(ctx, bx(0), rr1, BW, BH, 'LEVERAGE', fmtLev(s.final), Y);
