@@ -19,12 +19,22 @@ const M_WHALE = 0.22, M_WHALE_PCT = 0.04;
 const M_RED_FLAT = 1.0, M_RED_FRAC = 0.35;    // red hits take max(1.00x, 35% of current)
 const M_RUG = 0.25, M_RUG_PCT = 0.03;
 const M_CLOSE = 0.005, M_BULLSTART = 0.20, M_BULL_PCT = 0.03, M_DRAIN = 0.003;
+// Leveraged candles: reward = additive×gainF + current×pct (pct is not streak-scaled).
+// 3x is a juicy bump, 10x a solid jump, 100x a huge leap — life caps still apply.
+const LEV_ADD = { 3: 0.10, 10: 0.40, 100: 1.80 };
+const LEV_PCT = { 3: 0.08, 10: 0.22, 100: 0.70 };
+const LEV_P3 = 0.12;          // per normal row, 3x green (easy)
+const LEV_P10 = 0.028;        // per row after 12s, 10x green (uncommon, flanked)
+const LEV_PTRAP = 0.07;       // per normal row, red trap (shifted by live momentum)
+const LEV_TRAP_MIX = [3, 3, 3, 3, 3, 3, 3, 10, 10, 100];  // 70% 3x, 20% 10x, 10% 100x
+const PATH_PAD = 20;          // extra px beyond 2×PR for a cage/10x lane to count as reachable
 const BANK_SALT = 'pd1|candles|';
 const LS_COIN = 'pumpdodge_coin_v1';
 const WAGER_MARKER = 'WAGER-BANK-v1';
 const LIVE_MARKER = 'LIVE-TICKER-CB-v1';
 const PRO_MARKER = 'PRO-CANDLES-v1';
-const LIFE_MARKER = 'LIFE-ROCKET-v1';   // Pages deploy marker — also in index.html
+const LIFE_MARKER = 'LIFE-ROCKET-v1';
+const LEV_MARKER = 'LEV-CANDLES-v1';   // Pages deploy marker — also in index.html
 const C_UP = '#26a69a', C_DN = '#ef5350', C_WHALE = '#e8b923', C_DIA = '#26c6da';  // TradingView-style candle colors
 const COIN_ORDER = ['BTC', 'ETH', 'SOL'];
 const COINS = {
@@ -289,7 +299,16 @@ const sfx = {
   allin() { [0, 7, 12, 19].forEach((s, i) => tone(440 * Math.pow(2, s / 12), 0.09, 'sawtooth', 0.12, 0, i * 0.04)); },
   start() { [0, 7, 12].forEach((s, i) => tone(392 * Math.pow(2, s / 12), 0.12, 'triangle', 0.2, 0, i * 0.06)); },
   best() { [0, 4, 7, 12, 16, 19].forEach((s, i) => tone(523 * Math.pow(2, s / 12), 0.2, 'triangle', 0.2, 0, i * 0.07)); },
+  lev(n) {
+    const root = n >= 100 ? 523 : n >= 10 ? 440 : 392;
+    const notes = n >= 100 ? [0, 4, 7, 12, 16, 19, 24] : n >= 10 ? [0, 4, 7, 12, 16] : [0, 4, 7, 12];
+    notes.forEach((s, i) => tone(root * Math.pow(2, s / 12), n >= 100 ? 0.28 : 0.18, 'triangle', n >= 100 ? 0.24 : 0.2, 0, i * (n >= 100 ? 0.055 : 0.045)));
+    if (n >= 100) noise(0.25, 0.12, 4000, 'highpass', 0.05);
+  },
+  trapHit() { noise(0.5, 0.62, 700); tone(110, 0.45, 'sawtooth', 0.34, -90); tone(55, 0.35, 'square', 0.16, -20); },
+  liq() { noise(0.85, 0.7, 500); tone(180, 0.7, 'sawtooth', 0.38, -150); tone(70, 0.9, 'square', 0.28, -40); tone(40, 0.6, 'sine', 0.2, -15, 0.1); },
 };
+
 // tiny groove: kick / hat / bass / (bull-run) arp, tempo rises with time
 const ROOTS = [110, 87.31, 130.81, 98];
 function musicTick() {
@@ -438,7 +457,7 @@ for (let i = 0; i < 50; i++) bg.stars.push({ x: rand(0, W), y: rand(0, H), r: ra
 function newGame() {
   return { t: 0, score: 0, lives: 3, streak: 0, bestStreak: 0, shield: false, invuln: 0, bull: 0, bullNext: 25, bullCount: 0,
     cands: [], parts: [], texts: [], shake: 0, flash: 0, flashCol: '#fff', spawnT: 0.6, rugT: 17, rugWarn: 0, rugGap: 2, gapCol: 2,
-    px: W / 2, vx: 0, target: W / 2, hist: [100], histT: 0, rm: M_START, peakM: M_START, stake: 0, practice: false, reason: '', day: utcDay(), cashArm: 0, final: 1, payout: 0, net: 0, caught: 0, dodged: 0, rugs: 0, hitstop: 0, combo: 0, banner: '', bannerT: 0, rugPending: false, capFlash: 0, capUp: 0, crashT: 0, crashFrom: M_START };
+    px: W / 2, vx: 0, target: W / 2, hist: [100], histT: 0, rm: M_START, peakM: M_START, stake: 0, practice: false, reason: '', day: utcDay(), cashArm: 0, final: 1, payout: 0, net: 0, caught: 0, dodged: 0, rugs: 0, hitstop: 0, combo: 0, banner: '', bannerT: 0, rugPending: false, capFlash: 0, capUp: 0, crashT: 0, crashFrom: M_START, lev100: false, lev100At: 30 + Math.random() * 30, trapCD: 0, cageUntil: 0 };
 }
 G = newGame();
 const level = () => Math.floor(G.t / 12);
@@ -455,6 +474,36 @@ const gainF = () => streakF() * (G.bull > 0 ? 2 : 1);                           
 const lifeCap = (n) => CAP_AT[clamp(n == null ? (G && G.lives) || 0 : n, 0, 3)];
 const redLoss = (rm) => Math.max(M_RED_FLAT, (rm || 0) * M_RED_FRAC);
 const growth = (add, pct) => add * gainF() + (G.rm || 0) * pct * streakF();         // % growth uses streak, not the bull 2x
+function momUnit() {
+  if (!FEED.live || FEED.offline || !FEED.hasMomentum) return 0;
+  return clamp(FEED.smoothed / coinCfg().scalePct, -1, 1);
+}
+function levGain(lev) {
+  const add = (LEV_ADD[lev] || 0) * gainF();
+  const pct = LEV_PCT[lev] || 0;
+  return add + (G.rm || 0) * pct;
+}
+function trapLoss(lev, rm) {
+  if (lev >= 100) return rm || 0;                         // liquidate: drop to 0
+  if (lev >= 10) return Math.max(3.0, (rm || 0) * 0.70);
+  return Math.max(1.5, (rm || 0) * 0.50);
+}
+function isGreen(c) { return c.type === 'g' || c.type === 'whale' || c.type === 'dia'; }
+function pathNeed() { return 2 * PR + PATH_PAD; }          // 54px at PR=17
+function gapClearance(xL, wL, xR, wR) {
+  // Free space between the collision boxes of two bodies (or a wall if w is 0).
+  const left = (wL > 0) ? (xL + wL / 2 + PR * 0.78) : (PR + 2);
+  const right = (wR > 0) ? (xR - wR / 2 - PR * 0.78) : (W - PR - 2);
+  return right - left;
+}
+function laneClearance(gapCol, gapW, redW) {
+  // 2-col (or more) empty lane from gapCol, reds of width redW in the neighbouring columns.
+  const leftCol = gapCol - 1, rightCol = gapCol + gapW;
+  const xL = leftCol >= 0 ? leftCol * CW + CW / 2 : 0;
+  const xR = rightCol < COLS ? rightCol * CW + CW / 2 : W;
+  const wL = leftCol >= 0 ? redW : 0, wR = rightCol < COLS ? redW : 0;
+  return gapClearance(xL, wL, xR, wR);
+}
 
 const BET = { stake: 100, typed: '', drag: false };
 function clampStake() { BET.stake = bank.bal <= 0 ? 0 : clamp(Math.round(BET.stake || 1), 1, bank.bal); }
@@ -500,19 +549,88 @@ function addCand(type, x, y, extra) {
   if (type === 'whale') { c.w = 42; c.h = 70; c.wickUp = ri(8, 22); c.wickDn = ri(10, 28); }
   if (type === 'dia') { c.w = 26; c.h = 26; c.wickUp = 10; c.wickDn = 10; }
   if (type === 'rug') { c.w = CW - 8; c.h = 44; c.wickUp = ri(6, 14); c.wickDn = ri(48, 88); }   // long-wick dump
-  if (extra) Object.assign(c, extra); G.cands.push(c);
+  if (extra) Object.assign(c, extra);
+  if (c.lev) {
+    if (c.lev >= 100) { c.w = 32; c.h = 64; c.wickUp = ri(10, 22); c.wickDn = ri(10, 24); }
+    else if (c.lev >= 10) { c.w = 30; c.h = 54; c.wickUp = ri(8, 20); c.wickDn = ri(8, 20); }
+    else { c.w = 28; c.h = 48; }
+  }
+  G.cands.push(c);
+  return c;
 }
+function pickTrapLev() { return LEV_TRAP_MIX[ri(0, LEV_TRAP_MIX.length - 1)]; }
+
+// 100x green inside a 3-row red cage. Always a 2-col lane wider than the rocket + margin,
+// never during a rug, at most once per round after lev100At (30–60s).
+function spawnCage100() {
+  if (!G || G.lev100) return false;
+  if (G.rugWarn > 0 || G.rugPending || G.rugT < 3.5) return false;
+  const gapW = 2, redW = 22, need = pathNeed();
+  const opts = [];
+  for (let g0 = 0; g0 <= COLS - gapW; g0++) if (laneClearance(g0, gapW, redW) >= need) opts.push(g0);
+  if (!opts.length) return false;
+  const g0 = opts[ri(0, opts.length - 1)];
+  const clear = laneClearance(g0, gapW, redW);
+  if (clear < need) return false;
+  const levCol = g0 + (Math.random() < 0.5 ? 0 : 1);
+  const y0 = -80, dy = 88;
+  const placeRow = (y, withLev) => {
+    for (let c = 0; c < COLS; c++) {
+      const cx = c * CW + CW / 2, inGap = c >= g0 && c < g0 + gapW;
+      if (withLev && c === levCol) addCand('g', cx, y, { lev: 100, cage: true, w: 32, h: 64 });
+      else if (!inGap) addCand('r', cx, y, { w: redW, h: 40, cage: true, wickUp: 8, wickDn: 10 });
+    }
+  };
+  placeRow(y0, false);          // entrance (arrives first): open 2-col lane
+  placeRow(y0 - dy, true);      // the 100x sits in the lane, reds on both sides
+  placeRow(y0 - dy * 2, false); // exit: same open lane
+  G.gapCol = g0; G.lev100 = true; G.cageUntil = G.t + 3.2; G.spawnT = 1.4;
+  if (G.rugT < 6) G.rugT = 6;
+  return { gapCol: g0, gapW, levCol, clearance: clear, need, rows: 3 };
+}
+
+// 10x green flanked by reds, with a 2-col reachable gap. Slightly faster fall.
+function spawn10x() {
+  const gapW = 2, redW = 22, need = pathNeed();
+  const opts = [];
+  for (let g0 = 0; g0 <= COLS - gapW; g0++) if (laneClearance(g0, gapW, redW) >= need) opts.push(g0);
+  if (!opts.length) return false;
+  const g0 = opts[ri(0, opts.length - 1)];
+  const tenCol = g0 + (Math.random() < 0.5 ? 0 : 1);
+  for (let c = 0; c < COLS; c++) {
+    const cx = c * CW + CW / 2, inGap = c >= g0 && c < g0 + gapW;
+    if (c === tenCol) addCand('g', cx, -70, { lev: 10, fall: 1.16, w: 30, h: 54 });
+    else if (!inGap) addCand('r', cx, -70, { w: redW, h: 40, wickUp: 8, wickDn: 10 });
+  }
+  G.gapCol = g0;
+  return { gapCol: g0, tenCol, clearance: laneClearance(g0, gapW, redW), need };
+}
+
 function spawnRow(rug) {
   const gapW = rug ? (G.t > 90 ? 1 : 2) : (G.t < 36 ? 3 : 2);
-  if (rug) G.gapCol = G.rugGap; else G.gapCol = clamp(G.gapCol + ri(-2, 2), 0, COLS - gapW);
+  if (rug) {
+    G.gapCol = G.rugGap;
+    const g0 = G.gapCol;
+    for (let c = 0; c < COLS; c++) {
+      const inGap = c >= g0 && c < g0 + gapW, cx = c * CW + CW / 2;
+      if (!inGap) addCand('rug', cx, -50);
+      else if (c === g0) addCand('whale', cx + (gapW > 1 ? CW / 2 : 0), -60);
+    }
+    return;
+  }
+  if (G.cageUntil && G.t < G.cageUntil) return;
+  const mu = momUnit();
+  // Rising markets slightly boost green leverage; falling markets slightly boost red traps.
+  const p3 = LEV_P3 * (1 + 0.35 * mu);
+  const p10 = (G.t > 12 ? LEV_P10 : 0) * (1 + 0.35 * mu);
+  const pTrap = LEV_PTRAP * (1 - 0.35 * mu);
+  if (!G.lev100 && G.t >= (G.lev100At || 45) && spawnCage100()) return;
+  if (Math.random() < p10 && spawn10x()) { G.trapCD = 2; return; }
+
+  G.gapCol = clamp(G.gapCol + ri(-2, 2), 0, COLS - gapW);
   const g0 = G.gapCol, pr = pRed();
   for (let c = 0; c < COLS; c++) {
     const inGap = c >= g0 && c < g0 + gapW, cx = c * CW + CW / 2;
-    if (rug) {
-      if (!inGap) addCand('rug', cx, -50);
-      else if (c === g0) addCand('whale', cx + (gapW > 1 ? CW / 2 : 0), -60);
-      continue;
-    }
     const r = Math.random(), jx = cx + rand(-9, 9);
     if (!inGap) {
       if (r < pr) addCand(G.bull > 0 ? 'g' : 'r', jx, -50 - rand(0, 20), G.bull > 0 ? { bullG: true } : null);
@@ -524,6 +642,29 @@ function spawnRow(rug) {
       else addCand('g', jx, -50 - rand(0, 20));
     }
   }
+  // Exactly one 3x attempt per normal row (easy: no extra reds), rate p3 after momentum.
+  if (Math.random() < p3) {
+    const greens = G.cands.filter(k => k.type === 'g' && !k.lev && k.y < 0);
+    if (greens.length) { const t = greens[ri(0, greens.length - 1)]; t.lev = 3; t.w = 28; t.h = 48; }
+  }
+  // Red leveraged traps: random column, never inside the travel gap, never on a green-lev row cluster
+  if ((G.trapCD || 0) <= 0 && Math.random() < pTrap) {
+    const spots = [];
+    for (let c = 0; c < COLS; c++) {
+      if (c >= g0 && c < g0 + gapW) continue;
+      const cx = c * CW + CW / 2;
+      const taken = G.cands.find(k => Math.abs(k.x - cx) < CW * 0.4 && k.y < 0);
+      if (taken && (taken.lev || taken.type === 'dia' || taken.type === 'whale' || taken.type === 'g')) continue;
+      spots.push({ c, cx, taken });
+    }
+    if (spots.length) {
+      const spt = spots[ri(0, spots.length - 1)];
+      const lev = pickTrapLev();
+      if (spt.taken && spt.taken.type === 'r') { spt.taken.lev = lev; spt.taken.y = Math.min(spt.taken.y, -110); spt.taken.w = lev >= 100 ? 32 : 28; spt.taken.h = lev >= 100 ? 60 : 50; }
+      else addCand('r', spt.cx, lev >= 100 ? -140 : -110, { lev, fall: lev >= 10 ? 1.05 : 1 });
+      G.trapCD = 2;
+    }
+  } else if (G.trapCD > 0) G.trapCD--;
 }
 
 /* ───────────────────────── effects ───────────────────────── */
@@ -547,14 +688,19 @@ function hit(c) {
   if (G.invuln > 0) return;
   c.dead = true; burst(c.x, c.y, RED, 36, 340, 0.9, 4.5);
   if (G.shield) { G.shield = false; G.invuln = 0.9; sfx.shield(); shake(7); flash(CYAN, 0.25); floatText('SHIELD BROKEN', G.px, PY - 40, CYAN, 15); burst(G.px, PY, CYAN, 18, 220); return; }
-  const before = G.rm, loss = redLoss(G.rm);
-  G.lives--; G.invuln = 1.45; G.hitstop = 0.14; shake(28); flash(RED, 0.75); sfx.hit();
+  const before = G.rm, lev = c.lev || 0;
+  const loss = lev ? trapLoss(lev, before) : redLoss(before);
+  const liq = lev >= 100;
+  G.lives--; G.invuln = 1.45; G.hitstop = liq ? 0.22 : 0.14; shake(liq ? 36 : (lev ? 32 : 28)); flash(RED, liq ? 0.95 : 0.75);
+  if (liq) sfx.liq(); else if (lev) sfx.trapHit(); else sfx.hit();
   let next = Math.max(0, before - loss);
+  if (liq) next = 0;
   const cap = lifeCap();
   let clamped = false;
   if (G.lives > 0 && next > cap) { next = cap; clamped = true; }   // life loss drops the cap; do not auto cash out
-  G.crashFrom = before; G.crashT = 0.6; G.rm = next;
-  floatText('RED −' + (before - next).toFixed(2) + 'x', c.x, PY - 64, RED, 18);
+  G.crashFrom = before; G.crashDur = liq ? 0.85 : 0.6; G.crashT = G.crashDur; G.rm = next;
+  if (liq) { banner('LIQUIDATED', 1.8); floatText('LIQUIDATED', G.px, PY - 72, RED, 26); }
+  else floatText((lev ? ('TRAP ' + lev + 'x −') : 'RED −') + (before - next).toFixed(2) + 'x', c.x, PY - 64, RED, lev ? 20 : 18);
   if (clamped) {
     G.capFlash = 1.6;
     banner('MAX DROPPED TO ' + cap + 'x', 1.6);
@@ -592,12 +738,20 @@ function collect(c) {
   if (c.type === 'dia') { G.shield = true; sfx.gem(); burst(c.x, c.y, CYAN, 20, 200); floatText('DIAMOND HANDS', c.x, c.y - 20, CYAN, 15); flash(CYAN, 0.15); return; }
   G.streak++; G.caught++; G.bestStreak = Math.max(G.bestStreak, G.streak);
   const gf = gainF();
-  if (c.type === 'whale') { addMult(growth(M_WHALE, M_WHALE_PCT), c.x, c.y - 20, GOLD, 'WHALE'); sfx.whale(); burst(c.x, c.y, GOLD, 30, 280, 0.8, 4); shake(6); flash(GOLD, 0.15); }
+  if (c.lev && c.type === 'g') {
+    const d = levGain(c.lev);
+    sfx.lev(c.lev); shake(c.lev >= 100 ? 12 : c.lev >= 10 ? 8 : 5);
+    flash(c.lev >= 100 ? GOLD : GREEN, c.lev >= 100 ? 0.4 : 0.22);
+    burst(c.x, c.y, c.lev >= 100 ? GOLD : GREEN, c.lev >= 100 ? 42 : 24, 320, 0.9, 4);
+    banner('LEVERAGE ' + c.lev + 'x!', c.lev >= 100 ? 1.8 : 1.3);
+    floatText('LEVERAGE ' + c.lev + 'x!', c.x, c.y - 28, c.lev >= 100 ? GOLD : GREEN, c.lev >= 100 ? 26 : 20);
+    addMult(d, c.x, c.y - 50, c.lev >= 100 ? GOLD : GREEN);
+  } else if (c.type === 'whale') { addMult(growth(M_WHALE, M_WHALE_PCT), c.x, c.y - 20, GOLD, 'WHALE'); sfx.whale(); burst(c.x, c.y, GOLD, 30, 280, 0.8, 4); shake(6); flash(GOLD, 0.15); }
   else { addMult(growth(M_GREEN, M_GREEN_PCT), c.x, c.y - 16, GREEN); sfx.catch(G.streak - 1); burst(c.x, c.y, GREEN, 10, 150); }
-  if (G.streak > 0 && G.streak % 5 === 0) { floatText('GAIN ×' + gainF().toFixed(2).replace(/0$/, ''), G.px, PY - 56, GOLD, 18); shake(3); }
   if (state !== 'play') return;
+  if (G.streak > 0 && G.streak % 5 === 0) { floatText('GAIN ×' + gainF().toFixed(2).replace(/0$/, ''), G.px, PY - 56, GOLD, 18); shake(3); }
   if (G.streak >= G.bullNext && G.bull <= 0) { G.bull = 8; G.bullNext += 25; G.bullCount++; banner('BULL RUN!  gains 2x', 1.4); sfx.bull(); flash(GREEN, 0.3); shake(8); addMult(M_BULLSTART + G.rm * M_BULL_PCT, G.px, PY - 80, GREEN, 'BULL RUN');
-    for (const k of G.cands) if (k.type === 'r') { k.type = 'g'; k.bullG = true; burst(k.x, k.y, GREEN, 6, 120); } }
+    for (const k of G.cands) if (k.type === 'r') { k.type = 'g'; k.bullG = true; k.lev = 0; burst(k.x, k.y, GREEN, 6, 120); } }
 }
 function update(dt) {
   G.t += dt;
@@ -621,13 +775,13 @@ function update(dt) {
     if (G.rugWarn <= 0) { spawnRow(true); G.rugPending = true; G.spawnT = rowInterval() * 2.2; shake(5); }
   } else {
     G.spawnT -= dt; G.rugT -= dt;
-    if (G.rugT <= 0 && G.t > 12) { G.rugT = rand(16, 22); G.rugGap = clamp(G.gapCol + ri(-2, 2), 0, COLS - (G.t > 90 ? 1 : 2)); G.rugWarn = 1.15; sfx.warn(); banner('RUG PULL INCOMING!', 1.4); flash(RED, 0.2); }
+    if (G.rugT <= 0 && G.t > 12 && !(G.cageUntil && G.t < G.cageUntil)) { G.rugT = rand(16, 22); G.rugGap = clamp(G.gapCol + ri(-2, 2), 0, COLS - (G.t > 90 ? 1 : 2)); G.rugWarn = 1.15; sfx.warn(); banner('RUG PULL INCOMING!', 1.4); flash(RED, 0.2); }
     else if (G.spawnT <= 0) { spawnRow(false); G.spawnT += rowInterval(); }
   }
   // candles
   for (const c of G.cands) {
-    c.y += sp * dt;
-    const green = c.type === 'g' || c.type === 'whale' || c.type === 'dia';
+    c.y += sp * dt * (c.fall || 1);
+    const green = isGreen(c);
     const dx = Math.abs(c.x - G.px), dy = Math.abs(c.y - PY);
     // Hitbox = body + a small margin. Upper/lower wicks are visual only and never punish or reward.
     const hw = c.w / 2 + PR * 0.78;
@@ -639,7 +793,7 @@ function update(dt) {
     }
     if (!c.dead && c.y > PY + 60 && !c.passed) {
       c.passed = true;
-      if (c.type === 'g' && !c.bullG && G.bull <= 0 && c.y > PY + 60) { if (G.streak >= 3) { floatText('MISS -2', c.x, PY + 30, '#ffffffaa', 12); sfx.miss(); } G.streak = Math.max(0, G.streak - 2); }
+      if (c.type === 'g' && !c.bullG && G.bull <= 0 && c.y > PY + 60) { if (c.lev) floatText('MISSED ' + c.lev + 'x', c.x, PY + 28, '#ffffffcc', 14); if (G.streak >= 3) { floatText('MISS -2', c.x, PY + 44, '#ffffffaa', 12); sfx.miss(); } G.streak = Math.max(0, G.streak - 2); }
       if (c.type === 'rug' && G.rugPending) { G.rugPending = false; G.rugs++; addMult(growth(M_RUG, M_RUG_PCT), W / 2, PY - 70, GOLD, 'RUG DODGED'); sfx.rugDodged(); burst(W / 2, PY, GOLD, 24, 240); shake(4); }
     }
     if (c.y > H + 120) c.dead = true;
@@ -650,7 +804,14 @@ function update(dt) {
   G.bannerT = Math.max(0, G.bannerT - dt);
   G.histT += dt; if (G.histT > 0.5) { G.histT = 0; G.hist.push(G.rm * 100); if (G.hist.length > 240) G.hist.shift(); }
   if (G.t % 0.04 < dt && state === 'play') G.parts.push({ x: G.px + rand(-4, 4), y: PY + 14, vx: rand(-15, 15), vy: rand(60, 120), life: 0.35, max: 0.35, col: G.bull > 0 ? GREEN : '#ff9a3c', size: rand(1.5, 3) });
+  if (state === 'play') {
+    for (const c of G.cands) if (c.lev && !c.dead && Math.random() < 0.35) {
+      const col = isGreen(c) ? (c.lev >= 100 ? GOLD : GREEN) : RED;
+      G.parts.push({ x: c.x + rand(-c.w / 2, c.w / 2), y: c.y + rand(-c.h / 2, c.h / 2), vx: rand(-30, 30), vy: rand(-40, 10), life: 0.35, max: 0.35, col, size: rand(1.2, 2.6) });
+    }
+  }
 }
+
 function updateFx(dt) {
   for (const p of G.parts) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 260 * dt; }
   G.parts = G.parts.filter(p => p.life > 0);
@@ -797,6 +958,23 @@ function drawCand(c) {
     ctx.strokeStyle = '#fff3c4'; ctx.lineWidth = 1.25;
     ctx.strokeRect(Math.round(x - w / 2) + 0.5, Math.round(y - h / 2) + 0.5, w - 1, h - 1);
     text('★', x, y + 5, 14, '#3a2a00', 'center', 800, false);
+  }
+  if (c.lev) {
+    const glow = green ? (c.lev >= 100 ? GOLD : C_UP) : C_DN;
+    const pulse = 0.55 + 0.45 * Math.sin(time * (c.lev >= 100 ? 10 : 7) + (c.seed || 0));
+    ctx.save();
+    ctx.shadowColor = glow; ctx.shadowBlur = c.lev >= 100 ? 18 : c.lev >= 10 ? 13 : 11;
+    ctx.strokeStyle = glow; ctx.lineWidth = 2 + pulse * 1.4;
+    ctx.strokeRect(Math.round(x - w / 2) - 1.5, Math.round(y - h / 2) - 1.5, w + 3, h + 3);
+    ctx.shadowBlur = 0;
+    const tag = c.lev + 'x', tagY = y - h / 2 - wu - 11, ts = c.lev >= 100 ? 16 : 14;
+    const tw = tag.length * (ts * 0.62) + 10;
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = 'rgba(4,6,14,0.82)'; rr(x - tw / 2, tagY - ts + 2, tw, ts + 4, 4); ctx.fill();
+    ctx.globalAlpha = 0.78 + 0.22 * pulse;
+    text(tag, x, tagY, ts, glow, 'center', 800, false);
+    if (!green && c.lev >= 100) text('LIQ', x, y + 5, 11, '#fff', 'center', 800, false);
+    ctx.restore();
   }
 }
 
@@ -959,7 +1137,7 @@ function drawBet() {
   ctx.restore();
   const mom = FEED.hasMomentum, mcol = !mom ? '#9fb3e8' : FEED.smoothed > 0.02 ? C_UP : FEED.smoothed < -0.02 ? C_DN : '#cfd8ff';
   text(FEED.coin + '  ' + fmtPrice(FEED.price) + (mom ? '  ' + fmtPct(FEED.smoothed) : '') + '   ·  change market', W / 2, 92, 11, mcol, 'center', 700, false);
-  text('green +0.035x and 0.5%  ·  red loses max(1.00x, 35%)  ·  close +0.005x', W / 2, 580, 10, '#6f82b8', 'center', 600, false);
+  text('green +0.035x and 0.5%  ·  red loses max(1.00x, 35%)  ·  grab 3x / 10x / 100x leverage, dodge traps', W / 2, 580, 9, '#6f82b8', 'center', 600, false);
   text('Stake leaves your bankroll when the round starts.', W / 2, 594, 10, '#6f82b8', 'center', 600, false);
   drawTicker(620);
 }
@@ -970,7 +1148,8 @@ function drawHUD() {
   ctx.fillStyle = 'rgba(255,255,255,0.1)'; ctx.fillRect(0, 0, W, 3); ctx.fillStyle = G.t > TIME_LIMIT - 30 ? GOLD : GREEN; ctx.fillRect(0, 0, W * clamp(G.t / TIME_LIMIT, 0, 1), 3);
   if (state === 'play' && G.t > TIME_LIMIT - 30) text('MARKET CLOSES IN ' + Math.ceil(TIME_LIMIT - G.t) + 's', W / 2, 630, 12, GOLD, 'center', 800, true);
   const cap = lifeCap(), crashing = (G.crashT || 0) > 0;
-  const shown = crashing ? lerp(G.rm, G.crashFrom, G.crashT / 0.6) : G.rm;
+  const crashDur = G.crashDur || 0.6;
+  const shown = crashing ? lerp(G.rm, G.crashFrom, clamp(G.crashT / crashDur, 0, 1)) : G.rm;
   const mcol = crashing ? RED : (shown >= 1.0 ? GREEN : shown >= 0.5 ? GOLD : RED);
   const mSize = crashing ? 38 + G.crashT * 14 : 38;
   text(shown.toFixed(2) + 'x', W / 2, 48, mSize, mcol);
@@ -1002,7 +1181,7 @@ function drawHUD() {
     ctx.fillStyle = 'rgba(255,59,92,' + (a * 0.12) + ')'; ctx.fillRect(0, 0, W, H);
   }
   if (G.bannerT > 0) { const k = G.bannerT / G.bannerD, s = 24 + Math.sin((1 - k) * Math.PI) * 6; ctx.globalAlpha = Math.min(1, k * 3);
-    text(G.banner, W / 2, 250, s, G.banner.startsWith('RUG') || G.banner.startsWith('MAX') ? RED : GREEN); ctx.globalAlpha = 1; }
+    text(G.banner, W / 2, 250, s, G.banner.startsWith('RUG') || G.banner.startsWith('MAX') || G.banner.startsWith('LIQ') ? RED : (G.banner.startsWith('LEVERAGE') ? GOLD : GREEN)); ctx.globalAlpha = 1; }
 }
 function drawFx() {
   ctx.globalCompositeOperation = 'lighter';
@@ -1198,10 +1377,10 @@ addEventListener('blur', () => { if (state === 'play') togglePause(); });
 window.__pd = {
   get state() { return state; }, get G() { return G; }, PF, startRun, W, H, PY, PR,
   skip(t) { G.t += t; }, setBest(v) { best = v; },
-  FEED, pRed, baseRed, setCoin, coinChipBoxes, feedApplyPrice, feedMock, feedGoOffline, LIVE_MARKER, PRO_MARKER, LIFE_MARKER, qof,
-  get bank() { return bank; }, BET, BL, CL, CASH_R, enterCoin, confirmCoin, enterBet, startRound, endRound, cashOut, cashPress, checkDay, switchIdentity, setStake, addMult, hit, lifeCap, redLoss, growth, hash53, bankSave, bankLoad,
+  FEED, pRed, baseRed, setCoin, coinChipBoxes, feedApplyPrice, feedMock, feedGoOffline, LIVE_MARKER, PRO_MARKER, LIFE_MARKER, LEV_MARKER, qof,
+  get bank() { return bank; }, BET, BL, CL, CASH_R, enterCoin, confirmCoin, enterBet, startRound, endRound, cashOut, cashPress, checkDay, switchIdentity, setStake, addMult, hit, lifeCap, redLoss, growth, levGain, trapLoss, spawnRow, spawnCage100, spawn10x, laneClearance, gapClearance, pathNeed, pickTrapLev, momUnit, isGreen, hash53, bankSave, bankLoad, addCand, COLS, CW,
   setClock(ms) { clockOffset = ms; }, msToReset, utcDay, fmt, bankKey,
-  consts: { START_BANK, BANK_CAP, M_START, M_CAP, CAP_AT, M_GREEN, M_GREEN_PCT, M_WHALE, M_WHALE_PCT, M_RED_FLAT, M_RED_FRAC, M_RUG, M_RUG_PCT, M_CLOSE, M_BULLSTART, M_BULL_PCT, M_DRAIN }
+  consts: { START_BANK, BANK_CAP, M_START, M_CAP, CAP_AT, M_GREEN, M_GREEN_PCT, M_WHALE, M_WHALE_PCT, M_RED_FLAT, M_RED_FRAC, M_RUG, M_RUG_PCT, M_CLOSE, M_BULLSTART, M_BULL_PCT, M_DRAIN, LEV_ADD, LEV_PCT, LEV_P3, LEV_P10, LEV_PTRAP, PATH_PAD }
 };
 
 initPlayFun();

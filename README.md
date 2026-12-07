@@ -1,6 +1,6 @@
 # PUMP & DODGE
 
-A 60–180 second portrait arcade game for [play.fun](https://play.fun). You are a gold coin with a rocket flame.
+A 60–180 second portrait arcade game for [play.fun](https://play.fun). You fly a small rocket through falling market candles.
 Wager part of your **daily 1,000-point bankroll**, catch **green candles** (multiplier up), dodge **red dumps** (multiplier down), survive the **RUG PULL**, and finish the day with the biggest balance.
 
 **Points only.** No real money, no purchases, no tokens, no deposits or withdrawals. Not financial advice, not an investment.
@@ -32,9 +32,39 @@ No build step, no assets, no libraries: `index.html` + `game.js` + `config.js`. 
 
 *gain* = `(1 + 0.25 × min(6, floor(streak/5)))` × (2 in a bull run), so a long streak raises additive gains up to 2.5x (5x in a bull run). The percentage term uses only the streak factor, not the bull 2x, so late-game growth is exciting but not explosive during a bull run. A missed green costs 2 streak. Live-price momentum changes the green/red mix (25–75% red), never the multiplier values.
 
-Measured with bots: a stationary bot dies at 0x, a weak dodge-only bot stays around or below 1x (a red often wipes the edge), and a near-perfect bot can hit the 100x cap in about a minute if it never gets hit — rare for a human.
+Measured with bots (this build): a stationary bot dies at 0x (900 left after a 100-pt stake), a weak dodge-only bot stays at or below ~1x without cashing out (below break-even), and a skilled bot can hit the 100x cap in about a minute (10,900 after a 100-pt stake) — rare for a human, and a 100x trap can still wipe a run.
 
 The HUD shows **MAX 100x** (or 50x / 10x) next to the hearts. When the cap drops, the label slams red and a banner reads “MAX DROPPED TO 50x”. The multiplier number visibly crashes on a red hit.
+
+## Leveraged candles
+Random juiced-up candles with a glowing outline, a pulsing `3x` / `10x` / `100x` tag, sparks, and a distinct sound. The pro-candle body stays; the juice makes them unmistakable. Live-price momentum shifts the rates: a rising market multiplies green-leverage chances by up to **1.35×** and red-trap chances by as little as **0.65×**; a falling market does the opposite (`±0.35 ×` the 45s momentum unit, same clamp as the candle mix).
+
+### Green leverage (grab these)
+| Tier | How it appears | Base chance | Reward (then the life cap applies, auto cash-out at the cap) |
+|---|---|---|---|
+| **3x** | Easy. A normal green in ordinary surroundings, no extra reds. | **12% per normal row** from the start of the round | **+0.10x × gain** plus **8% of the current multiplier** |
+| **10x** | Uncommon, after 12s. Its own row: the 10x sits in a 2-column lane, reds flank the outside, and it falls **16% faster**. | **2.8% per row** after 12s | **+0.40x × gain** plus **22% of current** |
+| **100x** | Very rare. At most **once per round**, only after a random time in **30–60s**. A 3-row red **cage** (entrance, the 100x in the lane, exit) with a guaranteed path. | First eligible non-rug row after that window | **+1.80x × gain** plus **70% of current** |
+
+A grab shows a big **LEVERAGE 10x!** (or 3x / 100x) float, a banner, and a celebration burst.
+
+### Red leverage traps (avoid these)
+Random traps, never placed inside a green 3x/10x/100x lane or cage, never spawned on top of the player (they appear at the top of the screen, 100x traps even higher at y≈−140 so they’re telegraphed earlier). A glowing red outline and a pulsing leverage tag; 100x traps also say **LIQ**.
+
+| Trap | Mix among traps | Penalty (plus a heart; shield still absorbs the whole hit) |
+|---|---|---|
+| **3x** | 70% | loses the larger of **1.50x** or **50% of current** |
+| **10x** | 20% | loses the larger of **3.00x** or **70% of current** |
+| **100x** | 10% | **LIQUIDATED**: multiplier goes to **0**, a heart is lost, “LIQUIDATED” banner |
+
+Base trap chance is **7% per normal row**, with a 2-row cooldown so they don’t stack, and the same live-price shift as above (more traps in a falling market). Hitting one does not auto cash out.
+
+### 100x cage rules
+* 2-column travel lane. Neighbouring reds use a fixed 22px body and no jitter.
+* The free space between collision boxes is at least **2 × rocket radius + 20px** (54px at the current 17px hitbox). Every cage is validated before it is committed.
+* Never spawned during a rug wall, or if a rug is due in the next 3.5s; rugs are also held back until the cage has passed.
+* Always a reachable path: entrance row (open lane), middle row (100x in the lane), exit row (open lane). The same lane is used on all three rows so you don’t have to cut through a red.
+
 
 ## Look and hitboxes
 Falling candles and the background chart use a TradingView-style look: crisp rectangular bodies, thin centered upper and lower wicks of varying length (including dojis and pin bars), and flat exchange colors (`#26a69a` green, `#ef5350` red) with no glow or gradient on the bodies. Whales are gold-outlined candles with a star, diamonds are faceted cyan candles, and a rug pull is a wide red bar with a long lower wick (a dump candle) and a “RUG” label.
@@ -77,7 +107,7 @@ Balance lives in a checksummed localStorage blob. A hand-edited blob fails the c
 2. On play.fun, create the game with that URL (portrait, platform `web`) and the limits above.
 3. Put your **public creator API key** in `<meta name="x-ogp-key">` in `index.html` (or `PLAYFUN_API_KEY` in `config.js`). Never a secret key.
 4. Put the **Game UUID** in `PLAYFUN_GAME_ID` in `config.js` (or rely on `?gameId=` in the iframe URL).
-5. Push; wait 1–3 min for Pages; `curl -s <pages-url> | grep LIFE-ROCKET-v1`.
+5. Push; wait 1–3 min for Pages; `curl -s <pages-url> | grep LEV-CANDLES-v1`.
 
 The game pauses on the SDK's `GamePause`/`GameResume` events. If the SDK fails to load, the game stays fully playable.
 
@@ -85,6 +115,6 @@ Layout follows the play.fun iframe rules: full-height flex column, `#main` is th
 appears when the URL has `?inDashboard=true` (clears play.fun's header), SDK `--ogp-safe-top-inset` is honoured, no `position:fixed`.
 
 ## Tests
-`tests/bank-test.js` (Playwright): the 1,000-point bankroll suite (stake UI, payout math, life-based 100x/50x/10x caps and the clamp on life loss, red `max(1.00x, 35%)` penalty, bust/practice, daily reset, checksum, SDK deltas, bots), plus the coin-select flow, 393×852 / 1280×800 layout, and zero console errors. `tests/feed-test.js` covers the live price mapping. Screenshots go to `screenshots-review/` (git-ignored).
+`tests/bank-test.js` (Playwright): the bankroll suite (stake UI, payout math, life caps, red penalty, bust/practice, daily reset, checksum, SDK deltas, bots, coin-select flow), leveraged-candle rates, 100x cage geometry (many generated cages, all reachable), reward and trap/liquidation math, the shield on traps, 393×852 / 1280×800 layout, and zero console errors. `tests/feed-test.js` covers the live price mapping. Screenshots go to `screenshots-review/` (git-ignored).
 
 Copy rule: points only; never pitch tokens as profit or an investment.

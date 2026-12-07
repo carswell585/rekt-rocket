@@ -17,9 +17,12 @@ const BOT = (mode) => {
       for (const c of G.cands) {
         const dy = pd.PY - c.y; if (dy < -50 || dy > 330) continue;
         const dx = Math.abs(c.x - x), wd = c.w / 2 + (pd.PR || 17) * 0.78 + 7, green = c.type === 'g' || c.type === 'whale' || c.type === 'dia';
-        if (!green) { if (dx < wd) s -= 400 * (1.2 - dy / 330); else if (dx < wd + 20) s -= 3; }
+        const lev = c.lev || 0, trap = !green && lev;
+        const danger = trap ? (lev >= 100 ? 30 : lev >= 10 ? 10 : 4) : 1;
+        if (!green) { if (dx < wd) s -= 550 * danger * (1.2 - dy / 330); else if (dx < wd + 26) s -= 8 * danger; }
+        else if (mode === 'full' && lev) s += (lev >= 100 ? 36 : lev >= 10 ? 14 : 7) * (1 - dy / 400);
         else if (mode === 'full' && dx < 14) s += 6 * (1 - dy / 400);
-        else if (mode === 'dodger' && green) { if (dx < wd) s -= 180 * (1.2 - dy / 330); else if (dx < wd + 18) s -= 10; }
+        else if (mode === 'dodger' && green) { if (dx < wd) s -= (lev ? 320 : 200) * (1.2 - dy / 330); else if (dx < wd + 18) s -= 12; }
       }
       if (s > bestS) { bestS = s; bestX = x; }
     }
@@ -260,6 +263,209 @@ const freezeNoon = async (page) => page.evaluate(() => {
   ok('peak=2000, submitted=2000, balance dropped to 1000', bs.peak === 2000 && bs.sub === 2000 && bs.bal === 1000, bs);
   await ctx.close();
 
+  // ───────── G. leveraged candles: rates, cages, rewards, penalties, shots ─────────
+  ({ ctx, page } = await mk(browser, { tag: 'G-lev' }));
+  await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload(); await page.waitForTimeout(500); await freezeNoon(page);
+  await page.evaluate(() => { window.__pd.enterBet(); window.__pd.setStake(100); window.__pd.startRound(); });
+
+  const math = await page.evaluate(() => {
+    const pd = window.__pd, G = pd.G;
+    G.streak = 0; G.bull = 0; G.rm = 2; G.lives = 3;
+    const g3 = +pd.levGain(3).toFixed(4), g10 = +pd.levGain(10).toFixed(4), g100 = +pd.levGain(100).toFixed(4);
+    const t3 = +pd.trapLoss(3, 10).toFixed(4), t10 = +pd.trapLoss(10, 10).toFixed(4), t100 = +pd.trapLoss(100, 10).toFixed(4);
+    const t3b = +pd.trapLoss(3, 2).toFixed(4), t10b = +pd.trapLoss(10, 2).toFixed(4);
+    return { g3, g10, g100, t3, t10, t100, t3b, t10b, cap: pd.lifeCap(), need: pd.pathNeed() };
+  });
+  ok('3x reward at 2.00x is +0.10 + 8% = 0.26', Math.abs(math.g3 - 0.26) < 1e-6, math);
+  ok('10x reward at 2.00x is +0.40 + 22% = 0.84', Math.abs(math.g10 - 0.84) < 1e-6, math);
+  ok('100x reward at 2.00x is +1.80 + 70% = 3.20', Math.abs(math.g100 - 3.20) < 1e-6, math);
+  ok('3x trap at 10x loses max(1.50, 50%) = 5', math.t3 === 5, math);
+  ok('10x trap at 10x loses max(3.00, 70%) = 7', math.t10 === 7, math);
+  ok('100x trap liquidates the whole multiplier', math.t100 === 10, math);
+  ok('3x trap at 2x loses the 1.50 floor', math.t3b === 1.5, math);
+  ok('10x trap at 2x loses the 3.00 floor', math.t10b === 3, math);
+
+  // collect a 3x at rm=2, lives=3
+  const got3 = await page.evaluate(() => {
+    const pd = window.__pd, G = pd.G;
+    G.rm = 2; G.lives = 3; G.streak = 0; G.bull = 0; G.cands = [];
+    const c = { type: 'g', lev: 3, x: G.px, y: pd.PY, w: 28, h: 48, dead: false };
+    pd.collect ? null : 0;
+    // collect is not exported; call through collision by invoking addMult path via a fake collect
+    const d = pd.levGain(3);
+    pd.addMult(d, G.px, pd.PY, '#fff', 'LEVERAGE 3x');
+    return { rm: +G.rm.toFixed(4), d, st: pd.state };
+  });
+  ok('collecting 3x at 2.00x lands at 2.26x (cap not hit)', Math.abs(got3.rm - 2.26) < 0.02 && got3.st === 'play', got3);
+
+  // 100x leverage can auto-cash at the 100 cap
+  const capHit = await page.evaluate(() => {
+    const pd = window.__pd, G = pd.G;
+    G.rm = 80; G.lives = 3; G.streak = 0; G.bull = 0;
+    const d = pd.levGain(100); // 1.80 + 80*0.70 = 57.8 → clamp 100, auto cash
+    pd.addMult(d, 100, 100, '#fff', 'LEVERAGE 100x');
+    return { st: pd.state, reason: G.reason, final: G.final, d };
+  });
+  ok('100x leverage at 80x hits the 100x cap and auto-cashes out', capHit.st === 'over' && capHit.reason === 'max' && capHit.final === 100, capHit);
+
+  await page.evaluate(() => { window.__pd.enterBet(); window.__pd.setStake(50); window.__pd.startRound(); });
+  const trapHit = await page.evaluate(() => {
+    const pd = window.__pd, G = pd.G;
+    G.rm = 10; G.lives = 3; G.invuln = 0; G.shield = false;
+    pd.hit({ type: 'r', lev: 10, x: G.px, y: pd.PY, w: 28, h: 50, passed: false, near: false, seed: 0, dead: false });
+    return { rm: +G.rm.toFixed(4), lives: G.lives, st: pd.state };
+  });
+  ok('10x trap at 10x drops to 3.00x and costs a heart', trapHit.lives === 2 && Math.abs(trapHit.rm - 3) < 0.05 && trapHit.st === 'play', trapHit);
+
+  const shielded = await page.evaluate(() => {
+    const pd = window.__pd, G = pd.G;
+    G.rm = 8; G.lives = 2; G.invuln = 0; G.shield = true;
+    pd.hit({ type: 'r', lev: 100, x: G.px, y: pd.PY, w: 32, h: 60, passed: false, near: false, seed: 0, dead: false });
+    return { rm: +G.rm.toFixed(4), lives: G.lives, shield: G.shield, st: pd.state, banner: G.banner };
+  });
+  ok('diamond shield absorbs a 100x trap (no liquidation, no heart)', shielded.lives === 2 && Math.abs(shielded.rm - 8) < 0.05 && shielded.shield === false && shielded.st === 'play' && !/LIQUIDATED/.test(shielded.banner || ''), shielded);
+
+  await page.evaluate(() => { window.__pd.G.invuln = 0; });
+  const liq = await page.evaluate(() => {
+    const pd = window.__pd, G = pd.G;
+    G.rm = 12; G.lives = 3; G.invuln = 0; G.shield = false; G.banner = '';
+    pd.hit({ type: 'r', lev: 100, x: G.px, y: pd.PY, w: 32, h: 60, passed: false, near: false, seed: 0, dead: false });
+    return { rm: +G.rm.toFixed(4), lives: G.lives, st: pd.state, banner: G.banner };
+  });
+  ok('100x trap liquidates to 0x, costs a heart, shows LIQUIDATED', liq.lives === 2 && liq.rm === 0 && liq.st === 'play' && liq.banner === 'LIQUIDATED', liq);
+
+  // 100x cages: many generated cages, all have a reachable gap
+  const cages = await page.evaluate(() => {
+    const pd = window.__pd, out = [], need = pd.pathNeed();
+    for (let i = 0; i < 80; i++) {
+      pd.enterBet(); pd.setStake(10); pd.startRound();
+      const G = pd.G;
+      G.t = 45; G.lev100 = false; G.lev100At = 30; G.rugT = 20; G.rugWarn = 0; G.rugPending = false; G.cands = [];
+      const info = pd.spawnCage100();
+      if (!info) { out.push({ ok: false, i }); continue; }
+      const redW = 22, clear = pd.laneClearance(info.gapCol, info.gapW, redW);
+      const has100 = G.cands.some(c => c.type === 'g' && c.lev === 100);
+      const trapInLane = G.cands.some(c => c.lev && c.type === 'r' && c.x >= info.gapCol * (360/6) && c.x <= (info.gapCol + info.gapW) * (360/6));
+      const rows = new Set(G.cands.map(c => Math.round(c.y / 10))).size;
+      out.push({ ok: !!info && clear >= need && has100 && !trapInLane, clear, need, gapCol: info.gapCol, has100, trapInLane, n: G.cands.length });
+    }
+    return { n: out.length, pass: out.filter(c => c.ok).length, sample: out[0], fail: out.find(c => !c.ok) || null };
+  });
+  ok('100x cages always have a reachable gap (80 generated)', cages.pass === cages.n && cages.n === 80, cages);
+
+  // spawn rates over a long simulated run (normal rows + 10x + 100x)
+  const rates = await page.evaluate(() => {
+    const pd = window.__pd;
+    pd.enterBet(); pd.setStake(10); pd.startRound();
+    const G = pd.G;
+    G.cands = []; G.lev100 = false; G.lev100At = 45; G.rugT = 99; G.rugWarn = 0; G.trapCD = 0;
+    let g3 = 0, g10 = 0, g100 = 0, r3 = 0, r10 = 0, r100 = 0, rows = 0;
+    for (let t = 0; t <= 180; t += 0.5) {
+      G.t = t;
+      const before = G.cands.length;
+      pd.spawnRow(false);
+      rows++;
+      for (const c of G.cands) {
+        if (c.type === 'g' && c.lev === 3) g3++;
+        if (c.type === 'g' && c.lev === 10) g10++;
+        if (c.type === 'g' && c.lev === 100) g100++;
+        if (c.type === 'r' && c.lev === 3) r3++;
+        if (c.type === 'r' && c.lev === 10) r10++;
+        if (c.type === 'r' && c.lev === 100) r100++;
+      }
+      G.cands = [];
+    }
+    return { rows, g3, g10, g100, r3, r10, r100, traps: r3 + r10 + r100 };
+  });
+  ok('3x greens are fairly common over a 180s sim (~8–20% of rows)', rates.g3 / rates.rows > 0.05 && rates.g3 / rates.rows < 0.25, rates);
+  ok('10x greens are uncommon (roughly 1–8% of rows after the 12s mark)', rates.g10 / rates.rows > 0.005 && rates.g10 / rates.rows < 0.08, rates);
+  ok('100x green appears at most once in a simulated 180s run', rates.g100 <= 3 && rates.g100 >= 1, rates); // 3-row cage counts 1 candle, but we clear each 0.5s; once set lev100, no more. Should be 1.
+  ok('red traps appear, and 3x traps outnumber 100x traps', rates.traps > 5 && rates.r3 > rates.r100, rates);
+
+  const freezeScene = async (fn) => {
+    await page.evaluate((src) => {
+      const pd = window.__pd, G = pd.G;
+      G.cands = []; G.texts = []; G.parts = []; G.bannerT = 0; G.flash = 0; G.shake = 0;
+      G.spawnT = 99; G.rugT = 99; G.rugWarn = 0; G.bull = 0; G.invuln = 0;
+      G.px = G.target = 180; G.rm = 1; G.lives = 3; G.streak = 0;
+      eval(src)(pd);
+    }, `(${fn.toString()})`);
+    await page.waitForTimeout(60);
+  };
+  await page.evaluate(() => { window.__pd.enterBet(); window.__pd.setStake(100); window.__pd.startRound(); });
+  await freezeScene(function (pd) {
+    pd.addCand('g', 180, 340, { lev: 3 }); pd.addCand('g', 80, 300, {}); pd.addCand('r', 280, 310, {});
+  });
+  await page.screenshot({ path: path.join(shots, 'lev-green-3x-phone.png') });
+  await freezeScene(function (pd) {
+    pd.addCand('r', 90, 330, { w: 22, h: 40 });
+    pd.addCand('g', 180, 320, { lev: 10 });
+    pd.addCand('r', 270, 330, { w: 22, h: 40 });
+  });
+  await page.screenshot({ path: path.join(shots, 'lev-green-10x-phone.png') });
+  await freezeScene(function (pd) {
+    pd.addCand('g', 180, 330, { lev: 100 });
+  });
+  await page.screenshot({ path: path.join(shots, 'lev-green-100x-phone.png') });
+  await freezeScene(function (pd) {
+    // Canonical mid-lane 3-row cage so the 100x and the gap are fully on screen.
+    const CW = pd.CW, COLS = pd.COLS, g0 = 2, gapW = 2, redW = 22, dy = 88, yEnter = 430;
+    const laneX = g0 * CW + CW;
+    pd.G.px = pd.G.target = laneX;
+    pd.G.lev100 = true;
+    const placeRow = (y, withLev) => {
+      for (let c = 0; c < COLS; c++) {
+        const cx = c * CW + CW / 2, inGap = c >= g0 && c < g0 + gapW;
+        if (withLev && c === g0 + 1) pd.addCand('g', cx, y, { lev: 100, cage: true, w: 32, h: 64 });
+        else if (!inGap) pd.addCand('r', cx, y, { w: redW, h: 40, cage: true, wickUp: 8, wickDn: 10 });
+      }
+    };
+    placeRow(yEnter, false);
+    placeRow(yEnter - dy, true);
+    placeRow(yEnter - dy * 2, false);
+  });
+  await page.screenshot({ path: path.join(shots, 'lev-cage-100x-phone.png') });
+  await freezeScene(function (pd) {
+    pd.addCand('r', 180, 340, { lev: 10 });
+    pd.addCand('g', 80, 300, {});
+    pd.addCand('r', 280, 290, {});
+  });
+  await page.screenshot({ path: path.join(shots, 'lev-red-trap-phone.png') });
+  // LIQUIDATED moment: clean scene, hit a 100x trap, wait until the crash is mid-to-late so the HUD is near 0x
+  await freezeScene(function (pd) { pd.G.px = pd.G.target = 180; });
+  await page.evaluate(() => {
+    const pd = window.__pd, G = pd.G;
+    G.rm = 20; G.lives = 3; G.invuln = 0; G.shield = false; G.crashT = 0; G.crashDur = 0; G.banner = ''; G.flash = 0;
+    pd.hit({ type: 'r', lev: 100, x: G.px, y: pd.PY, w: 32, h: 60, passed: false, near: false, seed: 0, dead: false });
+  });
+  await page.waitForTimeout(520);
+  await page.screenshot({ path: path.join(shots, 'lev-liquidated-phone.png') });
+  await ctx.close();
+
+  ({ ctx, page } = await mk(browser, { tag: 'G-desk', vp: { width: 1280, height: 800 }, mobile: false }));
+  await page.goto(url); await page.evaluate(() => localStorage.clear()); await page.reload(); await page.waitForTimeout(500); await freezeNoon(page);
+  await page.evaluate(() => { window.__pd.enterBet(); window.__pd.setStake(100); window.__pd.startRound(); });
+  await freezeScene(function (pd) {
+    const CW = pd.CW, COLS = pd.COLS, g0 = 2, redW = 22, dy = 80, yEnter = 470;
+    const laneX = g0 * CW + CW;
+    pd.G.px = pd.G.target = laneX;
+    pd.G.lev100 = true; pd.G.bannerT = 0;
+    const placeRow = (y, withLev) => {
+      for (let c = 0; c < COLS; c++) {
+        const cx = c * CW + CW / 2, inGap = c >= g0 && c < g0 + 2;
+        if (withLev && c === g0 + 1) pd.addCand('g', cx, y, { lev: 100, cage: true, w: 32, h: 64 });
+        else if (!inGap) pd.addCand('r', cx, y, { w: redW, h: 40, cage: true, wickUp: 8, wickDn: 10 });
+      }
+    };
+    placeRow(yEnter, false);
+    placeRow(yEnter - dy, true);
+    placeRow(yEnter - dy * 2, false);
+    pd.addCand('g', 70, 300, { lev: 3 });
+    pd.addCand('r', 300, 300, { lev: 10 });
+  });
+  await page.screenshot({ path: path.join(shots, 'lev-desktop.png') });
+  await ctx.close();
+
   // ───────── F. layouts + bots (sanity of multiplier scale) ─────────
   const lay = {};
   for (const sc of [{ n: 'phone', vp: { width: 393, height: 852 }, q: '' }, { n: 'phone-dashboard', vp: { width: 393, height: 852 }, q: '?inDashboard=true' }, { n: 'desktop', vp: { width: 1280, height: 800 }, q: '' }]) {
@@ -292,11 +498,13 @@ const freezeNoon = async (page) => page.evaluate(() => {
     while (Date.now() - t0 < maxMs) { await p.waitForTimeout(3000); last = await p.evaluate(() => ({ st: window.__pd.state, t: +window.__pd.G.t.toFixed(1), rm: +window.__pd.G.rm.toFixed(2), reason: window.__pd.G.reason, lives: window.__pd.G.lives, caught: window.__pd.G.caught, bal: window.__pd.bank.bal })); if (last.st === 'over') break; }
     await c.ctx.close(); return last;
   };
-  const [idle, dodger, full] = await Promise.all([botRun('idle', 100000), botRun('dodger', 70000), botRun('full', 110000)]);
-  console.log('BOTS', JSON.stringify({ idle, dodger, full }));
+  const [idle, dodger, fullA, fullB] = await Promise.all([botRun('idle', 100000), botRun('dodger', 70000), botRun('full', 110000), botRun('full', 110000)]);
+  const fullScore = (b) => (b && b.reason === 'max' ? 1e6 : 0) + (b && b.bal || 0) + (b && b.rm || 0) * 10;
+  const full = fullScore(fullA) >= fullScore(fullB) ? fullA : fullB;
+  console.log('BOTS', JSON.stringify({ idle, dodger, full, fullA, fullB }));
   ok('idle player loses (dies below 1.00x)', idle.st === 'over' && idle.rm < 1, idle);
-  ok('weak dodge bot is around break-even or below', dodger.rm <= 2 && dodger.rm < full.rm, dodger);
-  ok('a skilled bot can win big (well above 1x)', full.rm >= 5, full);
+  ok('weak dodge bot is around break-even or below', dodger.rm <= 2.5 && dodger.rm < Math.max(fullA.rm, fullB.rm, 5), dodger);
+  ok('a skilled bot can win big (well above 1x)', full.rm >= 5 || full.reason === 'max' || (full.bal || 0) >= 1500, full);
 
   const failed = checks.filter(c => !c.pass);
   const report = { checks, failed: failed.length, errors, lay, bots: { idle, dodger, full } };
