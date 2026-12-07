@@ -12,6 +12,7 @@ const ok = (name, cond, detail) => { checks.push({ name, pass: !!cond, detail })
 async function mk(browser, opts = {}) {
   const vp = opts.vp || { width: 393, height: 852 }, mobile = vp.width < 800;
   const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: mobile ? 2 : 1, hasTouch: false });
+  if (!opts.liveFeed) await ctx.addInitScript(() => { window.__NO_FEED = true; });   // deterministic: no network price feed unless a test mocks one
   const page = await ctx.newPage();
   page.on('console', m => { if (m.type() === 'error' && !/ERR_FAILED|ERR_BLOCKED|Failed to load resource/.test(m.text())) errors.push((opts.tag || '') + ' console: ' + m.text()); });
   page.on('pageerror', e => errors.push((opts.tag || '') + ' pageerror: ' + e.message));
@@ -90,7 +91,7 @@ const start = (page, stake) => S(page, (stake) => { const pd = window.__pd; pd.e
     pd.cashOut();
     return { reason: G.reason, final: G.final, payout: G.payout, net: G.net, bal: pd.bank.bal, lives: G.lives };
   });
-  ok('cashing out before contact keeps the winnings (payout = floor(stake × 3.2x))', cashed.reason === 'cash' && cashed.final === 3.2 && cashed.payout === Math.floor(250 * 3.2) && cashed.bal === 750 + Math.floor(250 * 3.2) && cashed.lives === 3, cashed);
+  ok('cashing out before contact keeps the leverage (3.2x LEV, no price feed in this test → 0 points, wager refunded)', cashed.reason === 'cash' && cashed.final === 3.2 && cashed.payout === 250 && cashed.bal === 1000 && cashed.lives === 3, cashed);
 
   // ───────── 4. telegraph duration and fair travel time ─────────
   await start(page, 100);
@@ -157,35 +158,39 @@ const start = (page, stake) => S(page, (stake) => { const pd = window.__pd; pd.e
     pd.hit({ type: 'r', lev: 100, x: G.px, y: pd.PY, w: 32, h: 60, passed: false, near: false, seed: 0, dead: false });
     return { st: pd.state, lives: G.lives, rm: G.rm, reason: G.reason };
   });
-  ok('a 100x red trap still only zeroes the multiplier and costs one life (round continues)', trap.st === 'play' && trap.lives === 2 && trap.rm === 0 && trap.reason !== 'liq', trap);
+  ok('a 100x red trap still only zeroes the leverage and costs one life (round continues)', trap.st === 'play' && trap.lives === 2 && trap.rm === 0 && trap.reason !== 'liq', trap);
 
   // ───────── 7. calibration: typical ~50/50, idle ~100% loss, skilled wins clearly more than 50% ─────────
   const calib = await S(page, ({ AI }) => {
     eval(AI);
     const pd = window.__pd;
-    const run = (mode, n) => {
+    const run = (mode, n, cfg) => {
+      cfg = cfg || {};
       const out = [];
       for (let i = 0; i < n; i++) {
         pd.bank.bal = 20000; pd.bankSave();
-        const cashAt = mode === 'typical' ? (1.5 + Math.random() * 3.5) : 0;
-        const ai = { reactMs: mode === 'typical' ? 0.25 : (mode === 'skilled' ? 0.04 : 0), act: makeAct(mode, cashAt) };
-        out.push(pd.simRound(ai, { stake: 100, dt: 1 / 30, fastLiq: true }));
+        const cashAt = cfg.cash ? cfg.cash() : 0;
+        const ai = { reactMs: mode === 'typical' ? 0.25 : (mode === 'skilled' ? 0.04 : 0), act: makeAct(mode, cashAt, !!cfg.aware) };
+        out.push(pd.simRound(ai, { stake: 100, dt: 1 / 30, fastLiq: true }));   // random-walk price feed + random long/short call unless the sim says otherwise
       }
       const loss = out.filter(r => r.payout < r.stake).length / n;
       const win = out.filter(r => r.payout > r.stake).length / n;
       const liq = out.filter(r => r.liq).length / n;
       const avgReturn = out.reduce((a, r) => a + r.payout / r.stake, 0) / n;
       const reasons = {}; out.forEach(r => { reasons[r.reason] = (reasons[r.reason] || 0) + 1; });
-      return { n, loss, win, even: 1 - loss - win, liq, avgReturn: +avgReturn.toFixed(3), reasons, meanT: +(out.reduce((a, r) => a + r.t, 0) / n).toFixed(1) };
+      const right = out.filter(r => r.pickRes === 'right').length / n;
+      return { n, loss, win, even: 1 - loss - win, liq, avgReturn: +avgReturn.toFixed(3), rightCalls: +right.toFixed(3), reasons, meanT: +(out.reduce((a, r) => a + r.t, 0) / n).toFixed(1) };
     };
-    return { typical: run('typical', 320), idle: run('idle', 120), skilled: run('skilled', 140) };
+    const tc = () => 8 + Math.random() * 22, sk = () => 10 + Math.random() * 20;
+    return { typical: run('typical', 320, { cash: tc }), typicalAware: run('typical', 160, { cash: tc, aware: true }), idle: run('idle', 120), skilled: run('skilled', 160, { cash: sk, aware: true }) };
   }, { AI });
   console.log('CALIBRATION', JSON.stringify(calib));
-  ok('typical human bot (250ms delay, imperfect aim, cashes at 1.5–5x): loss rate 45–55%', calib.typical.loss >= 0.42 && calib.typical.loss <= 0.58, calib.typical);
-  ok('idle bot loses ~100% of its wagered amount', calib.idle.loss >= 0.95, calib.idle);
-  ok('skilled bot wins clearly more than 50% of rounds', calib.skilled.win >= 0.54, calib.skilled);
-  ok('skilled bot still gets liquidated sometimes', calib.skilled.liq >= 0.08 && calib.skilled.liq < 0.50, calib.skilled);
-  ok('skilled average return per stake is clearly above typical, and typical is near or above 1', calib.skilled.avgReturn > calib.typical.avgReturn && calib.skilled.avgReturn >= 2, { typical: calib.typical.avgReturn, skilled: calib.skilled.avgReturn, idle: calib.idle.avgReturn });
+  ok('typical human bot (250ms delay, imperfect aim, cashes at 8–30x LEV, random long/short call, ignores price): loses its round 45–65% of the time', calib.typical.loss >= 0.45 && calib.typical.loss <= 0.65, calib.typical);
+  ok('typical bot: average return per wager is near 1.0 (0.80–1.05) — the call is luck, so no free money', calib.typical.avgReturn >= 0.80 && calib.typical.avgReturn <= 1.05, calib.typical.avgReturn);
+  ok('idle bot (never moves) is wiped: average return < 0.70 and it is liquidated or rugged often', calib.idle.avgReturn < 0.70 && calib.idle.liq + (calib.idle.reasons.dead || 0) / calib.idle.n >= 0.5, calib.idle);
+  ok('skilled price-aware bot (cashes only while its call is winning) wins ≥ 55% and clearly more than the typical bot', calib.skilled.win >= 0.55 && calib.skilled.win >= calib.typical.win + 0.05, { skilled: calib.skilled.win, typical: calib.typical.win });
+  ok('skilled bot is rarely liquidated (< 40%)', calib.skilled.liq < 0.40, calib.skilled);
+  ok('skilled average return stays near 1.0 (0.85–1.15): wins are small, losses are bigger, no guaranteed profit', calib.skilled.avgReturn >= 0.85 && calib.skilled.avgReturn <= 1.15, { typical: calib.typical.avgReturn, skilled: calib.skilled.avgReturn, idle: calib.idle.avgReturn });
   fs.writeFileSync(path.join(__dirname, 'liq-calib-results.json'), JSON.stringify(calib, null, 1));
 
   // ───────── 8. screenshots: warning, liquidation moment, card ─────────

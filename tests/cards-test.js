@@ -11,6 +11,7 @@ const ok = (name, cond, detail) => { checks.push({ name, pass: !!cond, detail })
 async function mk(browser, opts = {}) {
   const vp = opts.vp || { width: 393, height: 852 }, mobile = vp.width < 800;
   const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: mobile ? 2 : 1, hasTouch: false, acceptDownloads: true });
+  if (!opts.liveFeed) await ctx.addInitScript(() => { window.__NO_FEED = true; });   // deterministic: no network price feed unless a test mocks one
   const page = await ctx.newPage();
   page.on('console', m => { if (m.type() === 'error' && !/ERR_FAILED|ERR_BLOCKED|Failed to load resource/.test(m.text())) errors.push((opts.tag || '') + ' console: ' + m.text()); });
   page.on('pageerror', e => errors.push((opts.tag || '') + ' pageerror: ' + e.message));
@@ -60,20 +61,20 @@ const hashCanvas = (c) => { const d = c.getContext('2d').getImageData(0, 0, c.wi
     return { open: G.card.stats.open, close: G.card.stats.close, src: G.card.stats.src, kind: G.card.path.kind, dashes: strs.filter(s => s === '--').length, strs };
   });
   ok('offline round: open/close are null, source offline, card shows "--"', off.open === null && off.close === null && off.src === 'offline' && off.dashes >= 2, { open: off.open, src: off.src, dashes: off.dashes });
-  ok('offline round falls back to a multiplier path sparkline', off.kind === 'mult', off.kind);
+  ok('offline round falls back to a leverage path sparkline', off.kind === 'mult', off.kind);
   await S(page, () => window.__pd.packSkip());
 
   // ───────── 3. every stat is drawn on the card ─────────
-  const stats = { coin: 'ETH', ts: Date.now(), practice: false, reason: 'cash', src: 'live', open: 3150.25, close: 3188.4, pid: 'A1B2C3', stake: 250, final: 2.4, payout: 600, net: 350, balAfter: 1350, peak: 3.1, time: 94, caught: 52, bestStreak: 14, redsHit: 1, trapsDodged: 3, trapsHit: 0, lev3: 2, lev10: 1, lev100: 0, rugs: 2, bulls: 1, lives: 2, maxSpeed: 1.3, liq: 0, dias: 0 };
+  const stats = { coin: 'ETH', ts: Date.now(), practice: false, reason: 'cash', src: 'live', open: 3150.25, close: 3188.4, pid: 'A1B2C3', stake: 250, final: 24, payout: 600, net: 350, balAfter: 1350, peak: 31, time: 94, caught: 52, bestStreak: 14, redsHit: 1, trapsDodged: 3, trapsHit: 0, lev3: 2, lev10: 1, lev100: 0, rugs: 2, bulls: 1, lives: 2, maxSpeed: 1.3, liq: 0, dias: 0 };
   const draw = await S(page, (st) => {
     const strs = []; const ft = CanvasRenderingContext2D.prototype.fillText;
     CanvasRenderingContext2D.prototype.fillText = function (t) { strs.push(String(t)); return ft.apply(this, arguments); };
-    const R = window.RektCards, c = R.build(st, 4242, R.buildPath([3150, 3160, 3170, 3188], [1, 1.5, 2, 2.4])); R.renderCanvas(c, 1); CanvasRenderingContext2D.prototype.fillText = ft;
+    const R = window.RektCards, c = R.build(st, 4242, R.buildPath([3150, 3160, 3170, 3188], [0, 10, 18, 24])); R.renderCanvas(c, 1); CanvasRenderingContext2D.prototype.fillText = ft;
     return { strs, title: c.title, id: c.id };
   }, stats);
-  const want = ['OPEN', 'CLOSE', '$3,150.25', '$3,188.40', 'FINAL MULTIPLIER', '2.40x', 'WAGER', '250 pts', 'PAYOUT', '600 pts', 'NET', '+350 pts', 'PEAK', '3.10x', 'SURVIVED', '1:34', 'GREENS', '52', 'BEST STREAK', '14', 'REDS HIT', 'TRAPS DODGED', 'TRAPS HIT', 'RUGS DODGED', '3x GRABS', '10x GRABS', '100x GRABS', 'BULL RUNS', 'LIVES LEFT', '2 / 3', 'MAX SPEED', '1.3x', 'BALANCE', '1,350', 'RESULT', 'CASHED OUT', 'PILOT A1B2C3', 'ETH', draw.title, draw.id];
+  const want = ['OPEN', 'CLOSE', '$3,150.25', '$3,188.40', 'FINAL LEVERAGE', '24.0x', 'WAGER', '250 pts', 'RETURN', '600 pts', 'NET', '+350.0 pts', 'PEAK LEV', '31.0x', 'SURVIVED', '1:34', 'GREENS', '52', 'BEST STREAK', '14', 'REDS HIT', 'TRAPS DODGED', 'TRAPS HIT', 'RUGS DODGED', '3x BOOSTS', '10x BOOSTS', '100x BOOSTS', 'BULL RUNS', 'LIVES LEFT', '2 / 3', 'MAX SPEED', '1.3x', 'BALANCE', '1,350', 'RESULT', 'CASHED OUT', 'PILOT A1B2C3', 'ETH', draw.title, draw.id];
   const missing = want.filter(w => !draw.strs.includes(w));
-  ok('all stats (open, close, wager, multiplier, payout, net, + 16 more) are drawn on the card', missing.length === 0, { missing });
+  ok('all stats (open, close, wager, leverage, return, net, + 16 more) are drawn on the card', missing.length === 0, { missing });
   ok('% change drawn with direction arrow and live tag', draw.strs.some(s => /^\u25b2 \+1\.2\d%$/.test(s)) && draw.strs.some(s => /LIVE/.test(s)), draw.strs.filter(s => /%|LIVE/.test(s)));
   ok('date/time stamp and points-only disclaimer drawn', draw.strs.some(s => /\d{1,2}:\d\d/.test(s)) && draw.strs.some(s => /NO REAL MONEY/.test(s)));
 
@@ -97,12 +98,12 @@ const hashCanvas = (c) => { const d = c.getContext('2d').getImageData(0, 0, c.wi
 
   // ───────── 5. rarity mapping ─────────
   const rar = await S(page, () => {
-    const R = window.RektCards, base = { coin: 'BTC', ts: 1, reason: 'cash', final: 1.5, peak: 2, lev3: 0, lev10: 0, lev100: 0, bulls: 0, bestStreak: 0 };
+    const R = window.RektCards, base = { coin: 'BTC', ts: 1, reason: 'cash', final: 15, peak: 20, lev3: 0, lev10: 0, lev100: 0, bulls: 0, bestStreak: 0 };
     const f = (o) => R.rarityOf(R.normStats(Object.assign({}, base, o)));
-    return { common: f({}), rare1: f({ final: 3 }), rare2: f({ lev10: 1 }), rare3: f({ bulls: 1 }), epic1: f({ final: 10 }), epic2: f({ lev10: 3 }), leg1: f({ final: 25 }), leg2: f({ peak: 50, final: 4 }), myCap: f({ reason: 'max', final: 100 }), my100: f({ lev100: 1, final: 5 }), rektLow: f({ reason: 'dead', final: 0, peak: 1.1 }), rektHigh: f({ reason: 'dead', final: 0, peak: 30, liq: 1 }) };
+    return { common: f({}), rare1: f({ final: 22 }), rare2: f({ lev10: 1 }), rare3: f({ bulls: 1 }), epic1: f({ final: 45 }), epic2: f({ lev10: 3 }), leg1: f({ final: 70 }), leg2: f({ peak: 90, final: 4 }), myCap: f({ reason: 'max', final: 100 }), my100: f({ lev100: 1, final: 5 }), rektLow: f({ reason: 'dead', final: 0, peak: 1.1 }), rektHigh: f({ reason: 'dead', final: 0, peak: 60, liq: 1 }) };
   });
-  ok('rarity: Common < 3x; Rare 3x/10x-grab/bull run', rar.common === 'common' && rar.rare1 === 'rare' && rar.rare2 === 'rare' && rar.rare3 === 'rare', rar);
-  ok('rarity: Epic 10x or three 10x grabs; Legendary 25x (or 50x peak)', rar.epic1 === 'epic' && rar.epic2 === 'epic' && rar.leg1 === 'legendary' && rar.leg2 === 'legendary', rar);
+  ok('rarity: Common below 22x; Rare 22x / a 10x boost / bull run', rar.common === 'common' && rar.rare1 === 'rare' && rar.rare2 === 'rare' && rar.rare3 === 'rare', rar);
+  ok('rarity: Epic 45x or three 10x boosts; Legendary 70x (or 90x peak)', rar.epic1 === 'epic' && rar.epic2 === 'epic' && rar.leg1 === 'legendary' && rar.leg2 === 'legendary', rar);
   ok('rarity: 100x cap hit or a 100x grab is Mythic', rar.myCap === 'mythic' && rar.my100 === 'mythic', rar);
   ok('rarity: a busted round is still a card (REKT is common, a high-peak bust ranks up)', rar.rektLow === 'common' && ['epic', 'legendary'].includes(rar.rektHigh), rar);
   const real = await S(page, () => { const c = window.__pd.G.card; return { badges: c.badges, rekt: c.rekt, title: c.title }; });
@@ -149,7 +150,7 @@ const hashCanvas = (c) => { const d = c.getContext('2d').getImageData(0, 0, c.wi
   // ───────── 9. collection: save/load/sort/cap/protected/export-import ─────────
   const col = await S(page, () => {
     const R = window.RektCards; R.clear(); const mkc = (i, over) => R.build(Object.assign({ coin: 'BTC', ts: 1.7e12 + i * 1000, reason: 'cash', src: 'live', open: 46000, close: 46100, pid: 'ABC123', stake: 100, final: 1.2, payout: 120, net: 20, balAfter: 1020, peak: 1.3, time: 30, caught: 10, bestStreak: 3, redsHit: 0, trapsDodged: 0, trapsHit: 0, lev3: 0, lev10: 0, lev100: 0, rugs: 0, bulls: 0, lives: 3, maxSpeed: 1, liq: 0, dias: 0 }, over || {}), 1000 + i, R.buildPath([46000, 46100], [1, 1.2]));
-    const out = {}; R.add(mkc(1, { final: 100, reason: 'max', lev100: 1, ts: 1.6e12 })); R.add(mkc(2, { final: 30, ts: 1.6e12 + 5 })); R.add(mkc(3, { final: 12, ts: 1.6e12 + 9 }));
+    const out = {}; R.add(mkc(1, { final: 100, reason: 'max', lev100: 1, ts: 1.6e12 })); R.add(mkc(2, { final: 80, ts: 1.6e12 + 5 })); R.add(mkc(3, { final: 50, ts: 1.6e12 + 9 }));
     out.three = R.load().length; out.sortRarity = R.list('rarity').map(c => c.rarity); out.sortDate = R.list('date').map(c => c.stats.ts);
     for (let i = 10; i < 240; i++) R.add(mkc(i));
     const all = R.load(); out.cap = all.length; out.mythic = all.filter(c => c.rarity === 'mythic').length; out.leg = all.filter(c => c.rarity === 'legendary').length; out.epic = all.filter(c => c.rarity === 'epic').length;
@@ -182,10 +183,10 @@ const hashCanvas = (c) => { const d = c.getContext('2d').getImageData(0, 0, c.wi
 
   // ───────── 11. practice card + not saved; collection via UI ─────────
   await S(page, () => { window.RektCards.clear(); window.__pd.collRefresh(); });
-  await S(page, () => { const pd = window.__pd; pd.enterBet(); pd.setStake(pd.bank.bal); pd.startRound(); pd.G.rm = 0; pd.endRound('dead'); pd.packSkip(); });
+  await S(page, () => { const pd = window.__pd; pd.enterBet(); pd.setStake(pd.bank.bal); pd.startRound(); pd.G.rm = 0; pd.endRound('liq'); pd.packSkip(); });
   ok('a busted all-in still yields a REKT card, and it is saved', await S(page, () => { const c = window.__pd.G.card; return c.rekt && c.badges.some(b => /REKT|LIQUIDATED/.test(b)) && window.RektCards.load().length === 1; }));
   await page.screenshot({ path: path.join(shots, 'cards-5-rekt-phone.png') });
-  await page.keyboard.press('Enter'); await page.waitForTimeout(300); await page.keyboard.press('Enter'); await page.waitForTimeout(300); await page.keyboard.press('Enter'); await page.waitForTimeout(300);
+  await page.keyboard.press('Enter'); await page.waitForTimeout(300); await page.keyboard.press('Enter'); await page.waitForTimeout(300); await page.keyboard.press('l'); await page.waitForTimeout(300); await page.keyboard.press('Enter'); await page.waitForTimeout(300);
   const pr = await S(page, () => { const pd = window.__pd; const s = { st: pd.state, practice: pd.G.practice }; pd.G.rm = 4; pd.G.peakM = 4; pd.endRound('cash'); pd.packSkip(); return Object.assign(s, { card: pd.G.card.stats.practice, saved: window.RektCards.load().length }); });
   ok('practice round card is marked PRACTICE and is not saved to the collection', pr.st === 'play' && pr.practice && pr.card && pr.saved === 1, pr);
   await page.screenshot({ path: path.join(shots, 'cards-practice-phone.png') });
@@ -223,7 +224,7 @@ const hashCanvas = (c) => { const d = c.getContext('2d').getImageData(0, 0, c.wi
   await S(page, () => window.__pd.enterCoin());
   // fill collection with a spread of rarities for the gallery shot
   await S(page, () => { const R = window.RektCards; R.clear(); const base = { coin: 'BTC', ts: Date.now(), reason: 'cash', src: 'live', open: 46000, close: 46300, pid: 'ABC123', stake: 100, final: 1.2, payout: 120, net: 20, balAfter: 1020, peak: 1.3, time: 40, caught: 20, bestStreak: 5, redsHit: 1, trapsDodged: 1, trapsHit: 0, lev3: 0, lev10: 0, lev100: 0, rugs: 1, bulls: 0, lives: 2, maxSpeed: 1.1, liq: 0, dias: 0 };
-    const vs = [{ final: 100, reason: 'max', lev100: 1 }, { final: 31 }, { final: 12, coin: 'SOL' }, { final: 4.5, coin: 'ETH', bulls: 1 }, { final: 0, reason: 'dead', liq: 1, coin: 'SOL' }, { final: 1.6 }, { final: 0.4, reason: 'dead', coin: 'ETH' }, { final: 3.3, coin: 'SOL' }, { final: 2.2, coin: 'ETH' }, { final: 14, coin: 'BTC', lev10: 3 }, { final: 1.1 }, { final: 7, coin: 'ETH' }];
+    const vs = [{ final: 100, reason: 'max', lev100: 1 }, { final: 80 }, { final: 50, coin: 'SOL' }, { final: 30, coin: 'ETH', bulls: 1 }, { final: 0, reason: 'dead', liq: 1, coin: 'SOL' }, { final: 12 }, { final: 3, reason: 'dead', coin: 'ETH' }, { final: 22, coin: 'SOL' }, { final: 15, coin: 'ETH' }, { final: 46, coin: 'BTC', lev10: 3 }, { final: 5 }, { final: 28, coin: 'ETH' }];
     vs.forEach((v, i) => { const s = Object.assign({}, base, v, { ts: Date.now() - i * 3600000, peak: Math.max(v.final, 1) }); const a = []; let p = 46000; for (let k = 0; k < 40; k++) { p += (Math.sin(k * (i + 2) / 5) + (i % 2 ? 0.2 : -0.2)) * 40; a.push(p); } R.add(R.build(s, 5000 + i * 131, R.buildPath(a, a.map((_, k) => 1 + k / 10)))); }); window.__pd.collRefresh(); });
   await page.waitForTimeout(300);
   await page.reload(); await page.waitForTimeout(600);

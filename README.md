@@ -1,7 +1,7 @@
 # Rekt Rocket
 
 A 60–180 second portrait arcade game for [play.fun](https://play.fun). You fly a small rocket through falling market candles in **Rekt Rocket**.
-Wager part of your **daily 1,000-point bankroll**, catch **green candles** (multiplier up), dodge **red dumps** (multiplier down), survive the **RUG PULL**, and finish the day with the biggest balance.
+Wager part of your **daily 1,000-point bankroll**, catch **green candles** (leverage up), dodge **red dumps** (leverage down), survive the **RUG PULL**, and finish the day with the biggest balance.
 
 **Points only.** No real money, no purchases, no tokens, no deposits or withdrawals. Not financial advice, not an investment.
 
@@ -10,58 +10,65 @@ No build step, no assets, no libraries: `index.html` + `game.js` + `config.js`. 
 ## How it plays
 1. **Daily bankroll.** Every unique player starts each UTC day with **1,000 points**. It resets at **00:00 UTC** (the game shows the countdown). Identity = the play.fun player ID from the SDK (`pf-<playerId>`), or a random id in localStorage (`anon-…`) when standalone.
 2. **Coin select** before every round (including after a result, and for practice rounds when busted): pick **BTC**, **ETH**, or **SOL**. Each row shows the live USD price and the short-term up/down %. The last choice is preselected — one tap on **CONTINUE WITH <coin>** (or on the selected row, or `Enter`) keeps it and moves on. The live feed switches to that coin before the wager screen and the round start.
-3. **Wager screen** after the coin pick: chips **10% / 25% / 50% / ALL IN**, a slider, ±1/±10/±100 buttons, or type any amount (1 … balance; keyboard digits work too). The stake leaves the bankroll when the round starts (saved immediately, so reloading mid-round does not refund it). A “change market” line returns to coin select.
-4. **Play the round.** The multiplier starts at **1.00x** and is built from gameplay. Payout = `floor(stake × final multiplier)`, credited to the bankroll. The live payout shows on the HUD.
-5. **Cash out** any time (CASH OUT pill, two taps to avoid accidents, or `C`). Dying (3 hearts), the 3:00 market close, or hitting the cap also ends the round at the current multiplier.
-6. **Busted?** At 0 points: "busted for today, come back after the reset". Free **practice rounds** follow the same coin-select → start flow and never change the balance.
-7. Goal: finish the day with the largest balance. Balance is capped at 500,000.
+3. **Call it: LONG or SHORT** (`LEVERAGE-CALL-v1`) after the coin pick: one tap on **▲ LONG** (right if the close ends *above* the open) or **▼ SHORT** (right if it ends *below*). Keys `L`/`←` and `S`/`→`. There is no default, you must choose. Details in "Long / short call" below.
+4. **Wager screen** after the call: chips **10% / 25% / 50% / ALL IN**, a slider, ±1/±10/±100 buttons, or type any amount (1 … balance; keyboard digits work too). The stake leaves the bankroll when the round starts (saved immediately, so reloading mid-round does not refund it). A “change market” line returns to coin select.
+5. **Play the round.** Your **LEVERAGE** starts at **0x** and is collected by catching candles (greens +1 unit each, boosts +3 / +10 / +100). The round settles in two steps: **LEVERAGE × %MOVE = LEVERAGED %**, then **LEVERAGED % × WAGER = POINTS**. %MOVE is open→close, signed by your call (positive if you were right, negative if wrong), and a loss is capped at −100% of the wager. The live projected result (what a cash-out right now would give) shows on the HUD and on the cash-out button.
+6. **Cash out** any time with **one tap** on the big **CASH OUT** button (or `C` / `X`): no confirmation, no hold. Dying (3 hearts), the 3:00 market close, or hitting the cap also ends the round at the leverage you hold.
+7. **Busted?** At 0 points: "busted for today, come back after the reset". Free **practice rounds** follow the same coin-select → start flow and never change the balance.
+8. Goal: finish the day with the largest balance. Balance is capped at 500,000.
 
-## Multiplier rules (exact)
-| Event | Effect on multiplier |
+## Leverage rules (exact)
+**LEVERAGE** is the one number the round builds. It is the old "multiplier", renamed, and it is now counted in units of one **bip** (`LEV_UNIT`, `config.js`, default `1`). Not to be confused with the **3x / 10x / 100x leverage candles**, which are called **boosts** (green) and **traps** (red) in the UI.
+
+| Event | Effect on LEVERAGE (units of `LEV_UNIT`) |
 |---|---|
-| Round start | 1.00x |
-| Green candle | **+0.035x × gain** plus **0.5% of the current multiplier × streak** |
-| Whale (gold star) | **+0.22x × gain** plus **4% of current × streak** |
-| Red candle hit (costs a heart, resets streak) | loses the larger of **1.00x** or **35% of the current multiplier**. A diamond shield absorbs the hit and the loss. |
-| Rug pull dodged | **+0.25x × gain** plus **3% of current × streak** |
-| Close call (near miss on a red) | +0.005x |
-| Bull run starts (25-streak, then every +25) | +0.20x + 3% of current, and *additive* gains are doubled for 8 s |
-| Time drain (outside bull run) | −0.003x per second |
-| Life caps (auto cash-out at the cap) | **100x** with 3 lives, **50x** with 2 lives, **10x** with 1 life. Losing a life immediately clamps the multiplier down to the new cap if it's above it (this does not cash out). If a bull run restores a life, the cap goes back up; the multiplier itself is not restored. |
-| Floor | 0.00x (stake lost) |
+| Round start | **0x** |
+| Green candle | **+1 × gain** (1 bip) |
+| 3x / 10x / 100x boost candle (green) | **+3 / +10 / +100** (3x, 10x, 100x of one bip; not scaled by gain) |
+| Whale (gold star) | **+6 × gain** |
+| Red candle hit (costs a heart, resets streak) | loses the larger of **5** or **35% of current leverage**. A diamond shield absorbs the hit and the loss. |
+| 3x / 10x red trap | loses the larger of **15** or **50%** / the larger of **35** or **70%** of current |
+| 100x red trap | **everything** (leverage to 0), costs a heart |
+| Rug pull dodged | **+7 × gain** |
+| Close call (near miss on a red) | +0.15 |
+| Bull run starts (25-streak, then every +25) | +6, and *additive* gains are doubled for 8 s |
+| Time drain (outside bull run and safe zones) | −0.06 per second |
+| Life caps (auto cash-out at the cap) | **100x** with 3 lives, **50x** with 2 lives, **10x** with 1 life. Losing a life immediately clamps leverage down to the new cap if it's above it (this does not cash out). If a bull run restores a life, the cap goes back up; the leverage itself is not restored. |
+| Floor | 0x |
 
-*gain* = `(1 + 0.25 × min(6, floor(streak/5)))` × (2 in a bull run), so a long streak raises additive gains up to 2.5x (5x in a bull run). The percentage term uses only the streak factor, not the bull 2x, so late-game growth is exciting but not explosive during a bull run. A missed green costs 2 streak. Live-price momentum changes the green/red mix (25–75% red), never the multiplier values.
+*gain* = `(1 + 0.25 × min(6, floor(streak/5)))` × (2 in a bull run). A missed green costs 2 streak. Live-price momentum changes the green/red mix (25–75% red), never the leverage values.
 
-Measured with bots (this build): a stationary bot dies at 0x (900 left after a 100-pt stake), a weak dodge-only bot stays at or below ~1x without cashing out (below break-even), and a skilled bot can hit the 100x cap in about a minute (10,900 after a 100-pt stake) — rare for a human, and a 100x trap can still wipe a run.
+**Unit mapping (what changed vs the old multiplier).** The old multiplier added about 0.035x per green plus 0.5% of itself, 3x/10x/100x candles added 0.10 / 0.40 / 1.80 plus a percentage, and the caps (10/50/100) were practically only reachable through a 100x candle. In leverage units a green is now exactly 1 bip, boosts are exactly 3 / 10 / 100 bips, and reds/traps take the same *proportions* as before but in bips (red 5 or 35%, 3x trap 15 or 50%, 10x trap 35 or 70%). Thresholds that used to be multiplier values were rescaled in `LEV_UNIT` units (100x cage allowed at ≥30 leverage, liquidation drift from 20, speed knee still 10).
+This makes leverage climb much faster than the old multiplier, so the 10/50/100 caps are reached far more often. Measured with a bot that never cashes out, 3 lives: it hits a cap in ~25s about 90% of the time. `LEV_UNIT` is the knob: at `0.5` the same bot needs ~40s, at `0.25` its median leverage is ~10. Default stays `1` as specified. Points per round are driven by %MOVE × leverage, so a bigger unit is what makes the points matter (a real 0.10% BTC move at 37x is only +3.7% of the wager).
 
-The HUD shows **MAX 100x** (or 50x / 10x) next to the hearts. When the cap drops, the label slams red and a banner reads “MAX DROPPED TO 50x”. The multiplier number visibly crashes on a red hit.
+The HUD shows **MAX 100x LEV** (or 50x / 10x) next to the hearts. When the cap drops, the label slams red and a banner reads “MAX DROPPED TO 50x”. The leverage number visibly crashes on a red hit.
 
-## Leveraged candles
-Random juiced-up candles with a glowing outline, a pulsing `3x` / `10x` / `100x` tag, sparks, and a distinct sound. The pro-candle body stays; the juice makes them unmistakable. Live-price momentum shifts the rates: a rising market multiplies green-leverage chances by up to **1.35×** and red-trap chances by as little as **0.65×**; a falling market does the opposite (`±0.35 ×` the 45s momentum unit, same clamp as the candle mix).
+## Leverage candles (boosts and traps)
+Random juiced-up candles with a glowing outline, a pulsing `3x` / `10x` / `100x` tag, sparks, and a distinct sound. They are **not** the overall leverage: a green one is a **boost** that adds that many bips to your leverage; a red one is a **trap**. Live-price momentum shifts the rates: a rising market multiplies green-boost chances by up to **1.35×** and red-trap chances by as little as **0.65×**; a falling market does the opposite.
 
-### Green leverage (grab these)
+### Green boosts (grab these)
 | Tier | How it appears | Base chance | Reward (then the life cap applies, auto cash-out at the cap) |
 |---|---|---|---|
-| **3x** | Easy. A normal green in ordinary surroundings, no extra reds. | **12% per normal row** from the start of the round | **+0.10x × gain** plus **8% of the current multiplier** |
-| **10x** | Uncommon, after 12s. Its own row: the 10x sits in a 2-column lane, reds flank the outside, and it falls **16% faster**. | **2.8% per row** after 12s | **+0.40x × gain** plus **22% of current** |
-| **100x** | Extremely rare. **30% of rounds** even roll a chance, and only after a random time in **45–90s**, and only if the multiplier is **≥ 8x** or the streak is **≥ 12**. A tighter 5-row zig-zag red **cage** (lane shifts one column per row, faster fall, flanking traps outside the path). Still always geometrically reachable. | First eligible non-rug row after those gates; at most once | **+1.80x × gain** plus **70% of current** |
+| **3x** | Easy. A normal green in ordinary surroundings, no extra reds. | **12% per normal row** from the start of the round | **+3 leverage** (3 bips) |
+| **10x** | Uncommon, after 12s. Its own row: the 10x sits in a 2-column lane, reds flank the outside, and it falls **16% faster**. | **2.8% per row** after 12s | **+10 leverage** |
+| **100x** | Extremely rare. **30% of rounds** even roll a chance, and only after a random time in **45–90s**, and only if leverage is **≥ 30x** or the streak is **≥ 12**. A tighter 5-row zig-zag red **cage** (lane shifts one column per row, faster fall, flanking traps outside the path). Still always geometrically reachable. | First eligible non-rug row after those gates; at most once | **+100 leverage** (usually straight to the cap) |
 
-A grab shows a big **LEVERAGE 10x!** (or 3x / 100x) float, a banner, and a celebration burst.
+A grab shows a big **10x BOOST!** (or 3x / 100x) float, a banner, and a celebration burst.
 
 ### Red leverage traps (avoid these)
-Random traps, never placed inside a green 3x/10x/100x lane or cage, never spawned on top of the player (they appear at the top of the screen, 100x traps even higher at y≈−140 so they’re telegraphed earlier). A glowing red outline and a pulsing leverage tag; 100x traps also say **LIQ**.
+Random traps, never placed inside a green boost lane or cage, never spawned on top of the player (they appear at the top of the screen, 100x traps even higher at y≈−140 so they’re telegraphed earlier). A glowing red outline and a pulsing leverage tag; 100x traps also say **LIQ**.
 
 | Trap | Mix among traps | Penalty (plus a heart; shield still absorbs the whole hit) |
 |---|---|---|
-| **3x** | 70% | loses the larger of **1.50x** or **50% of current** |
-| **10x** | 20% | loses the larger of **3.00x** or **70% of current** |
-| **100x** | 10% | **LIQUIDATED**: multiplier goes to **0**, a heart is lost, “LIQUIDATED” banner |
+| **3x** | 70% | loses the larger of **15** or **50% of current leverage** |
+| **10x** | 20% | loses the larger of **35** or **70% of current** |
+| **100x** | 10% | **LIQUIDATED**: leverage goes to **0**, a heart is lost, “LIQUIDATED” banner |
 
 Base trap chance is **7% per normal row**, with a 2-row cooldown so they don’t stack, and the same live-price shift as above (more traps in a falling market). Hitting one does not auto cash out.
 
 ### 100x cage rules
 * Allowed in **30% of rounds** (`LEV_P100 = 0.30`), rolled at the start of the round. Never more than once.
-* Only after a random time in **45–90s**, and only if **rm ≥ 8** or **streak ≥ 12**. Never during a rug wall, or if a rug is due in the next 3.5s; rugs are held back until the cage has passed.
+* Only after a random time in **45–90s**, and only if **leverage ≥ 30** or **streak ≥ 12**. Never during a rug wall, or if a rug is due in the next 3.5s; rugs are held back until the cage has passed.
 * **5 rows**, 2-column travel lane. The lane **shifts by exactly one column** between consecutive rows (a zig-zag). Neighbouring reds use a fixed 22px body and no jitter.
 * All cage candles fall **22% faster** (`CAGE_FALL = 1.22`) on top of the current game speed.
 * The 100x sits on the middle row, in the **overlap column** of that row and the previous row, so you pass through it while weaving.
@@ -69,15 +76,15 @@ Base trap chance is **7% per normal row**, with a 2-row cooldown so they don’t
 * The free space in each lane is at least **2 × rocket radius + 20px** (54px at the current 17px hitbox). Row spacing is at least **84px** and is grown if needed so that, at the current fall speed (using the faster of the current and target speed factors) and the rocket’s boosted lateral speed, a one-column shift has **24px of extra travel margin**. Every cage is validated against those rules before it is committed.
 
 ## Speed
-At a multiplier of **10x or below**, fall speed and spawn cadence follow the original time-based ramp: fall `min(630, 250 + t × 2.3)` px/s (plus 70 in a bull run), row interval `max(0.27, 0.8 − t × 0.0045)` s.
+At a leverage of **10x or below**, fall speed and spawn cadence follow the original time-based ramp: fall `min(630, 250 + t × 2.3)` px/s (plus 70 in a bull run), row interval `max(0.27, 0.8 − t × 0.0045)` s.
 
-Above 10x, both are multiplied by a speed factor that eases in from **1.00× at 10x** to **1.90× at 100x**:
+Above 10x LEV, both are multiplied by a speed factor that eases in from **1.00× at 10x** to **1.90× at 100x**:
 
-`factor = 1 + 0.90 × ((rm − 10) / 90)^1.25`
+`factor = 1 + 0.90 × ((leverage − 10) / 90)^1.25`
 
 Exact points on the curve: **5x and 10x = 1.000**, **11x = 1.003**, **50x = 1.327**, **99x = 1.888**, **100x = 1.900**. Spawn cadence is divided by the same factor so visual density stays similar.
 
-When the multiplier drops (a red, a trap, or a life-cap clamp), the factor eases down with a **1s time constant** instead of snapping. It eases up faster (**0.35s**) after a gain. Rocket steering gets a modest boost: move speed and follow tightness scale by `1 + 0.70 × (factor − 1)` (about **1.63×** at 100x) so a zig-zag stays reachable. Once the factor is above ~1.02, the HUD shows **SPEED 1.6x** and faint motion streaks appear in the background.
+When leverage drops (a red, a trap, or a life-cap clamp), the factor eases down with a **1s time constant** instead of snapping. It eases up faster (**0.35s**) after a gain. Rocket steering gets a modest boost: move speed and follow tightness scale by `1 + 0.70 × (factor − 1)` (about **1.63×** at 100x) so a zig-zag stays reachable. Once the factor is above ~1.02, the HUD shows **SPEED 1.6x** and faint motion streaks appear in the background.
 
 ## Look and hitboxes
 Falling candles and the background chart use a TradingView-style look: crisp rectangular bodies, thin centered upper and lower wicks of varying length (including dojis and pin bars), and flat exchange colors (`#26a69a` green, `#ef5350` red) with no glow or gradient on the bodies. Whales are gold-outlined candles with a star, diamonds are faceted cyan candles, and a rug pull is a wide red bar with a long lower wick (a dump candle) and a “RUG” label.
@@ -89,42 +96,78 @@ You fly a small rocket (body, nose cone, fins, window, and a flickering exhaust 
 The background chart (when ticks are in) draws a short OHLC history with a faint price grid, right-hand axis labels, and a dashed current-price line. Copy still does not pitch tokens as investments or profit.
 
 ## Liquidation candles (`LIQ-CANDLES-v1`)
-A **liquidation candle** is a new hazard, distinct from the existing 100x red trap (that trap only zeroes the multiplier and costs one life). Touching a liquidation candle ends the round at once: all three lives are lost, the multiplier is set to 0, the payout is 0, and the full stake is lost. The pack still tears open and you still get a score card — it is always REKT-styled, carries a **LIQUIDATED** badge, and records the cause (`reason: liq`).
+A **liquidation candle** is a new hazard, distinct from the existing 100x red trap (that trap only zeroes the leverage and costs one life). Touching a liquidation candle ends the round at once: all three lives are lost, leverage is set to 0, and the round settles at **−100%**: the full wager is lost. The pack still tears open and you still get a score card — it is always REKT-styled, carries a **LIQUIDATED** badge, and records the cause (`reason: liq`).
 
-**The diamond shield does not block it**, and neither does the short invuln after a normal hit. Cashing out before contact still keeps the winnings.
+**The diamond shield does not block it**, and neither does the short invuln after a normal hit. Cashing out before contact still settles normally.
 
-**Look and telegraph.** Black-and-red body, a skull, a pulsing crimson glow, and a **LIQ** tag. A column warning (skull, LIQ label, downward chevrons, pulsing red shaft) appears at the top of its column **0.70–1.00s** before the candle itself. After it appears, travel time down to the rocket is at least **0.95s** at the current fall speed, so there is always a fair reaction window. At 4x and above it may drift slightly toward the rocket (capped at 40px, under one column) — noticeable at high multipliers, still beatable.
+**Look and telegraph.** Black-and-red body, a skull, a pulsing crimson glow, and a **LIQ** tag. A column warning (skull, LIQ label, downward chevrons, pulsing red shaft) appears at the top of its column **0.70–1.00s** before the candle itself. After it appears, travel time down to the rocket is at least **0.95s** at the current fall speed, so there is always a fair reaction window. At 20x LEV and above it may drift slightly toward the rocket (capped at 40px, under one column) — noticeable at high leverage, still beatable.
 
 **Fair spawn.** It is never placed in the only escape lane of a rug wall, and never in the 100x cage path. If a pending warning's column becomes a rug escape lane while the telegraph is up, the spawn is cancelled. At most one live liquidation candle (plus one pending warning). Grace period: no liquidation can be armed in the first **6s** of a round.
 
-**Spawn rate** (per normal row, after the grace period, and never while a live liq or warning is already out, or inside the 2.7s cooldown):
+**Spawn rate** (per normal row, after the grace period, and never while a live liq or warning is already out, inside the 2.7s cooldown, or within 1.4s of a safe zone): `LIQ_P0 = 0.18` in `LEVERAGE-CALL-v1` (it was 0.22 in the first liquidation build, 0.08 while a wrong call lost the whole wager). Now that a wrong call only loses a leveraged %, liquidation is the main way to lose the whole wager, so it is back up.
 
-`p = 0.22 × timeFactor × greedFactor × fallFactor`, clamped to 45%.
+`p = 0.18 × timeFactor × greedFactor × fallFactor`, clamped to 45%.
 
 - `timeFactor` = 0.50 + 0.50 × clamp((t − 6) / 28, 0, 1) — ramps in over the next 28 seconds.
-- `greedFactor` = 0.60 + 0.80 × clamp((multiplier − 1) / 4, 0, 1) — hanging around at 3–5x is riskier than cashing early.
+- `greedFactor` = 0.60 + 0.80 × clamp(leverage / 20, 0, 1) — hanging around at high leverage is riskier than cashing early.
 - `fallFactor` = 1 + 0.40 × max(0, −momentum) — a falling live price raises the chance slightly (0 when the feed is offline).
 
-**Measured balance** (fast simulated rounds, stake 100 pts; "loss" = payout < stake; recorded in `tests/liq-test.js`):
-
-- **Typical human** (250ms reaction delay, imperfect aim, cashes at a target drawn uniformly from 1.5x–5x): **320 rounds**, loss rate **54.4%** (win 45.6%), liquidated in 23.1%, average return **1.229×** the stake. Target band is 45–55% losses.
-- **Idle** (never moves, never cashes): **120 rounds**, loss rate **100.0%**, liquidated in 65.8%, average return **0×**.
-- **Skilled** (tight aim, short delay, plays for a big multiplier / the 100x cap): **140 rounds**, win rate **58.6%** (loss 41.4%), still liquidated in 27.9%, average return **3.089×** the stake.
+**Measured balance** lives in the long/short section below (it includes the call and the leverage settlement). Liquidation alone: a typical bot is liquidated in about 11% of rounds, an idle bot in ~50%, a skilled price-aware bot in ~3%.
 
 Copy rule still holds: points only; never pitch tokens as profit or an investment.
+
+## Long / short call and leverage settlement (`LEVERAGE-CALL-v1`)
+Points only. Flow: market → **LONG / SHORT** → wager → round. The **open price** and its timestamp are recorded when the round starts (if the feed comes up within the first 6s it is recorded then); the **close price** and timestamp when it ends (cash-out, death, market close, cap, liquidation).
+
+**Settlement.** %MOVE = (close − open) / open, signed by the call (LONG: positive when price rose; SHORT: positive when price fell).
+1. `LEVERAGE × %MOVE = LEVERAGED %`, e.g. **37x × +0.42% = +15.54%**
+2. `LEVERAGED % × WAGER = POINTS`, e.g. **+15.54% × 100 pts = +15.54 pts**; return = wager + points
+
+| Outcome | Rule |
+|---|---|
+| **Right call** | leveraged % is positive; points = wager × leveraged %; no upper cap |
+| **Wrong call** | leveraged % is **negative** (leverage × the negative call-signed move). Capped at **−100%** of the wager, so a loss can never exceed the wager and the return is never below 0 |
+| **Flat** (close == open at feed precision) | 0 points, wager returned |
+| **Liquidation** | −100%, return 0, on any call |
+| **No price** (feed offline for the whole round) | void call: 0 points, wager returned (a dead feed never punishes anyone) |
+| **Practice** (busted) | no wager, no points, the call is still recorded on the card |
+
+There is no price bonus formula any more (the old `PRICE_BONUS_K` is gone) and a wrong call no longer wipes the wager by itself. Bankroll and returns are now fractional (rounded to 0.01); the play.fun submit uses the whole-point peak. Sub-1-point dust is swept to 0 so "busted" is exact.
+
+**HUD** (compact, over a dark backing so falling candles never muddy it; it ends at y≈134 of 640, versus ~240 before): hearts and `MAX 100x LEV`, the big overall **`37.0x LEV`**, the projected **P&L** with its first step (`37.0x × +0.050% = +1.85%`), a call chip **`▲ LONG ✔ WINNING` / `▼ SHORT ✘ LOSING`** (green/red by whether your call is right at that moment), the live price in **green when above the round's open and red when below** (independent of your call), `▲ ABOVE OPEN +0.050%` / `▼ BELOW OPEN`, the open price, and a **mini chart strip** with the live price line, the dashed OPEN line (washed green above, red below), a start marker, and a **▲ LONG / ▼ SHORT** tag at the open. The cash-out button shows step 2: `+1.85% × 100 pts = +1.85 pts → returns 101.85`.
+
+**One-click cash out.** A full-width 332×48 button at the bottom of the screen, always reachable. One tap/click, no confirmation, no hold. Keys `C` and `X`. A tap that lands within the first 0.2s of a round is ignored (it is the tap from the wager screen).
+
+**Safe zones.** Every 60s of play (at 60s and 120s) spawning stops, the field empties (no new candle of any kind, no red/boost/liquidation, no telegraph — rug and liquidation warnings are never armed in the 1.4s before it), then a **SAFE ZONE** band with a countdown holds for **5.5s** with the field completely empty. The leverage drain is paused inside it. Use it to cash out or check price, points and leverage. The HUD shows `SAFE ZONE IN Ns` for the last 15s before one.
+
+**Score card.** The math is big and in two steps: `[LEVERAGE 37.0x] × [LONG % MOVE +0.34%] = [LEVERAGED % +12.69%]`, then `[LEVERAGED % +12.69%] × [WAGER 100 pts] = [POINTS +12.69 pts · RETURN 112.69]`. A wrong call shows negative numbers (the box says `LEVERAGED % (CAP)` when it hit −100%), a liquidation says `LIQUIDATED · FULL LOSS`. Above it: OPEN and CLOSE price each with local date, time (seconds) and zone label, `▲ LONG ✓ RIGHT`, and the mini chart with the dashed open line, the LONG/SHORT marker, winning/losing shading and START/END clock times. Badges `CALLED IT` / `WRONG CALL`; a round that lost half the wager or more (or was liquidated) is REKT-styled. Older cards (no call) render with a plain "FINAL LEVERAGE / wager / return / net" block.
+
+**Measured balance** (fast simulated rounds, `LEV_UNIT = 1`, random-walk price at 0.03%/√s, wager 100; `tests/liq-calib.js`, n = 700 typical / 420 aware / 350 skilled / 350 skilled-aware / 280 idle; "win" = return above the wager, "avg return" = average return ÷ wager; results in `tests/pick-calib-results.json`):
+
+| Bot | Win | Lose | Liquidated | Avg return | Median leverage at the end |
+|---|---|---|---|---|---|
+| Typical (250 ms reaction, imperfect aim, random call, cashes at 8–30x) | 44% | 53% | 11% | 0.89 | 13.53 |
+| Typical, price-aware (cashes only while its call is winning) | 50% | 45% | 14% | 0.866 | 10 |
+| Skilled (never cashes, plays to the cap) | 47% | 51% | 3% | 0.966 | 50 |
+| Skilled, price-aware | 67% | 32% | 3% | 0.957 | 17.76 |
+| Idle (never moves) | 14% | 60% | 52% | 0.475 | 0 |
+
+Honest read: the call is a coin flip (price is a random walk in the sim), so returns sit near 1.0. Skill shows up as a higher *win rate* when you only bank while your call is ahead, not as free money: wins are small and a late wrong call at high leverage costs more. Liquidation and rugs are what drive the average below 1.0, and an idle player loses about half of what they wager. Sim rounds are short (about 17–25s) because the bots cash early or hit a cap.
+
+**Feed.** See "Live prices": Coinbase Exchange ticker WebSocket, free, no key. Real rates measured from a browser (`tests/feed-live.js`, 20s per coin, this box): **BTC ~28–34 updates/s, ETH ~6.5/s, SOL ~3–5/s**, and every second covered by at least one tick thanks to the 0.85s REST top-up (max tick age 0.67–0.86s). The REST fallback at 1 req/s per coin covered 40/40 seconds with 0 errors and 0 HTTP 429 in a 40s node run (`tests/feed-rate.js`).
 
 ## Score-card packs & collection (`CARD-PACKS-v1`)
 Every round ends on a sealed foil pack themed to the coin you played (BTC gold, ETH indigo, SOL violet/green). Tear it open to reveal that round's **score card**.
 
 **Opening.** Swipe or drag across the pack (about 75% of its width finishes the tear, letting go past 70% completes it). Fallbacks: tap-and-hold the pack, tap **TEAR OPEN**, or press `Space`/`Enter`. The foil peels with particles and a rip sound, the card slides up, flips and flashes in its rarity colour (about 2.5s). Players who have opened a pack before get a **SKIP** button. After the reveal: **SHARE**, **COLLECTION**, **NEXT WAGER**. Drag over the card to tilt the holo.
 
-**What is on a card.** OPEN and CLOSE price with % change and an up/down colour (shows `--` and "OFFLINE" when no live price was available; the sparkline then draws your multiplier path), wager, final multiplier, payout, net, bankroll after, peak multiplier, time survived, greens caught, best streak, reds hit, traps dodged, traps hit, 3x/10x/100x grabs, rugs dodged, bull runs, lives left, max speed reached, result (cashed out / rugged / 100x cap / market close), date and time, a short pilot hash, a serial like `#A7F3-0291`, a generated title, badges and the rarity.
+**What is on a card.** OPEN and CLOSE price with % change and an up/down colour (shows `--` and "OFFLINE" when no live price was available; the sparkline then draws your leverage path), the two-step leverage math (leverage × %move = leveraged %, × wager = points), wager, return, net, bankroll after, peak leverage, time survived, greens caught, best streak, reds hit, traps dodged, traps hit, 3x/10x/100x boosts, rugs dodged, bull runs, lives left, max speed reached, result (cashed out / rugged / 100x cap / market close), date and time, a short pilot hash, a serial like `#A7F3-0291`, a generated title, badges and the rarity.
 
 **Unique by design.** A card is derived from a seed made of the round's stats plus a random salt (deterministic: same seed = same card, pixel for pixel). The seed picks the background pattern (grid, hex, rays, waves, circuit, rain, ...), frame style, rocket trail, planet and glow, and a holo effect per rarity. The sparkline is the real price path from OPEN to CLOSE as mini candlesticks. Busted or liquidated rounds still give a **REKT** card.
 
-**Rarity** (highest match wins): Mythic = 100x cap hit or a 100x grab; Legendary = final >= 25x or peak >= 50x; Epic = final >= 10x, peak >= 20x or three 10x grabs; Rare = final >= 3x, peak >= 6x, a 10x grab, a bull run or a 25+ streak; otherwise Common.
+**Rarity** (highest match wins, judged on the leverage collected): Mythic = 100x cap hit or a 100x boost; Legendary = final ≥ 70x or peak ≥ 90x; Epic = final ≥ 45x, peak ≥ 60x or three 10x boosts; Rare = final ≥ 22x, peak ≥ 35x, a 10x boost, a bull run or a 25+ streak; otherwise Common.
 
-**Badges:** 100X CAP, 100X HUNTER, LIQUIDATED / REKT, DIAMOND HANDS, BULL RIDER, CASHED OUT, MARKET SURVIVOR, FLAWLESS, IRON STREAK, LEVERAGE JUNKIE, TRAP DODGER, RUG RUNNER, SPEED DEMON.
+**Badges:** 100X CAP, 100X HUNTER, LIQUIDATED / REKT, DIAMOND HANDS, BULL RIDER, CASHED OUT, CALLED IT, WRONG CALL, MARKET SURVIVOR, FLAWLESS, IRON STREAK, BOOST JUNKIE, TRAP DODGER, RUG RUNNER, SPEED DEMON.
 
 **Collection.** Cards are saved to `localStorage` (`rekt_cards_v1`) as seed + stats + price path, never images, and re-drawn on demand. Capped at 200 cards: oldest Common/Rare/Epic go first, **Legendary and Mythic are always kept**. Open it from the title (`COLLECTION` / `C`) or the result card. Sort by rarity or newest, drag/scroll, tap a card for the large view (arrow keys to flip). Practice cards (marked PRACTICE) and rounds that crossed the 00:00 UTC reset are shown but not saved. **EXPORT JSON** downloads the collection; the importer re-derives every card's id/seed and rejects edited cards, so this is ready for cross-device collecting later. No backend.
 
@@ -133,10 +176,10 @@ Every round ends on a sealed foil pack themed to the coin you played (BTC gold, 
 **play.fun timing.** The `addPoints`/`endGame` submit is queued at round end and fired about 0.7s after the reveal (or when leaving the result screen, or after 25s of an unopened pack), so the SDK save modal never collides with the animation. While the SDK modal is open (`GamePause`) the pack animation is held. If `cards.js` fails to load the old result screen is used.
 
 ## Controls
-Drag (touch) / mouse / `← →` or `A D` · `Space`/`Enter`/tap = next screen · `C` cash out · `P` pause · `M` mute. On the coin-select screen: `← →` / `1 2 3` pick a market, `Enter` continues. On the wager screen: digits type an amount, `← →` ±10, `↑ ↓` ±100, `Esc` returns to coin select.
+Drag (touch) / mouse / `← →` or `A D` · `Space`/`Enter`/tap = next screen · `C` or `X` (or one tap on the CASH OUT button) cash out · `P` pause · `M` mute. On the coin-select screen: `← →` / `1 2 3` pick a market, `Enter` continues. On the pick screen: `L` / `←` / `1` = LONG, `S` / `→` / `2` = SHORT, `Esc` goes back. On the wager screen: digits type an amount, `← →` ±10, `↑ ↓` ±100, `L` / `S` flip the call, `Esc` returns to the pick screen.
 
 ## Live prices
-Every round starts on a **coin-select** screen for **BTC**, **ETH**, or **SOL** (the last choice is remembered). The game streams live USD prices for all three from Coinbase Exchange's public ticker WebSocket (`wss://ws-feed.exchange.coinbase.com`, no API key) so each row can show a price and short-term %. If the socket drops, it polls Coinbase's public spot REST endpoint for all three, then CoinGecko's public `simple/price` as a second fallback. Binance is not used. Switching coins binds the already-cached feed for that symbol — no reconnect — before the wager screen and the round start.
+Every round starts on a **coin-select** screen for **BTC**, **ETH**, or **SOL** (the last choice is remembered). The game streams live USD prices for all three from Coinbase Exchange's public ticker WebSocket (`wss://ws-feed.exchange.coinbase.com`, no API key) so each row can show a price and short-term %. **1 update per second, guaranteed.** The socket sends a ticker message on every trade, which is busy for BTC (about 30/s) but sparse for ETH and SOL (a few per second, sometimes a quiet second). The socket also subscribes to the `heartbeat` channel (1/s, used to detect a silent socket). If the active coin has had no tick for 0.85s, the game fetches Coinbase Exchange's public REST ticker (`/products/<id>/ticker`, no key, CORS-enabled) for that one coin, so the HUD price is refreshed at least once per second even when nobody trades. If the socket drops (or stays silent for 6s) the game polls all three coins from that REST ticker every second (3 requests/s total, against a public limit of 10/s per IP), with fallbacks per coin: Coinbase v2 spot → Kraken public ticker (one request for all three) → CoinGecko (throttled to once per 10s). All are free and need no key. Binance is not used. The HUD shows `LIVE 0.4s` (age of the last tick). Switching coins binds the already-cached feed for that symbol — no reconnect — before the wager screen and the round start.
 
 Short-term momentum is the percent change over a rolling ~45s window, smoothed. A rising price shifts the falling mix toward more green candles; a falling price shifts it toward more red, clamped between 25% and 75% red so a run stays playable. Sensitivity is scaled per coin (BTC is calmer than SOL). A sharp pump can bring the next bull run a little sooner; a sharp dump can bring the next telegraphed rug pull a little sooner — still with a gap and a warning. If the feed fails, the mix goes back to the usual difficulty curve and the ticker shows **offline**. The game never waits on the network.
 
@@ -151,10 +194,10 @@ Without a game ID the game runs standalone: the SDK is never loaded, nothing is 
 * New UTC day: bankroll, peak and submitted counters reset.
 
 ### Suggested anti-cheat limits (set when registering the game)
-* `maxScorePerSession` ≈ **500000** (the table cap is 500,000; a 100x ALL-IN on a 1,000-point start pays 100,000, and later rounds can compound up to the table cap)
+* `maxScorePerSession` ≈ **500000** (the table cap is 500,000; a round can never pay more than wager × (1 + leverage × %move), so a 1,000-point start stays far below it)
 * `maxCumulativePointsPerDay` ≈ **500000**
 * `maxSessionsPerDay` ≈ **30**
-Tighten after watching real data. A 100x run with all three lives is rare, so **100,000–250,000** for both point limits is a sensible first guess (100,000 is the most a first-round all-in can pay).
+Tighten after watching real data. Real price moves are small (a BTC minute is ~0.05–0.1%), so even 100x leverage rarely pays more than ~+10% of the wager; **10,000–50,000** for both point limits is a sensible first guess.
 
 ### Tamper note (honest)
 Balance lives in a checksummed localStorage blob. A hand-edited blob fails the check and the player gets a practice-only day. This is basic anti-tamper only: client-side JS can always be cheated (clear storage for a fresh 1,000, call functions in the console). The real guard is play.fun's server-side limits above plus its per-day point dedupe.
@@ -164,7 +207,7 @@ Balance lives in a checksummed localStorage blob. A hand-edited blob fails the c
 2. On play.fun, create the game with that URL (portrait, platform `web`) and the limits above.
 3. Put your **public creator API key** in `<meta name="x-ogp-key">` in `index.html` (or `PLAYFUN_API_KEY` in `config.js`). Never a secret key.
 4. Put the **Game UUID** in `PLAYFUN_GAME_ID` in `config.js` (or rely on `?gameId=` in the iframe URL).
-5. Push; wait 1–3 min for Pages; `curl -sL https://carswell585.github.io/rekt-rocket/ | grep LIQ-CANDLES-v1`.
+5. Push; wait 1–3 min for Pages; `curl -sL https://carswell585.github.io/rekt-rocket/ | grep LEVERAGE-CALL-v1`.
 
 The game pauses on the SDK's `GamePause`/`GameResume` events. If the SDK fails to load, the game stays fully playable.
 
@@ -172,6 +215,6 @@ Layout follows the play.fun iframe rules: full-height flex column, `#main` is th
 appears when the URL has `?inDashboard=true` (clears play.fun's header), SDK `--ogp-safe-top-inset` is honoured, no `position:fixed`.
 
 ## Tests
-`tests/bank-test.js` (Playwright): the bankroll suite (stake UI, payout math, life caps, red penalty, bust/practice, daily reset, checksum, SDK deltas, bots, coin-select flow), leveraged-candle rates, 100x rarity over many simulated rounds, 100x cage geometry (200+ generated zig-zag cages, all reachable at the current speed), the multiplier speed curve and drop easing, reward and trap/liquidation math, the shield on traps, 393×852 / 1280×800 layout, and zero console errors. `tests/feed-test.js` covers the live price mapping. `tests/liq-test.js` covers liquidation candles (instant wipe, shield/invuln do not block, cash-out-before-contact, telegraph and fair-spawn guarantees, rug/cage escape lanes, bot calibration, and the phone/desktop screenshots). `tests/cards-test.js` covers the packs: OPEN/CLOSE capture with a mocked feed (live and offline), every stat drawn on the card, determinism and 50-round pixel-hash uniqueness, rarity mapping, tear by drag/hold/button/keyboard, skip, collection save/sort/cap/protected/export/import/tamper, PNG export and share, SDK queueing and modal pause, and the phone/desktop card screenshots. Screenshots go to `screenshots-review/` (git-ignored).
+`tests/bank-test.js` (Playwright): the bankroll suite (stake UI, payout math, life caps, red penalty, bust/practice, daily reset, checksum, SDK deltas, bots, coin-select flow), leveraged-candle rates, 100x rarity over many simulated rounds, 100x cage geometry (200+ generated zig-zag cages, all reachable at the current speed), the leverage speed curve and drop easing, boost and trap/liquidation math, the shield on traps, 393×852 / 1280×800 layout, and zero console errors. `tests/feed-test.js` covers the live price mapping. `tests/liq-test.js` covers liquidation candles (instant wipe, shield/invuln do not block, cash-out-before-contact, telegraph and fair-spawn guarantees, rug/cage escape lanes, bot calibration (win rate, average return, liquidation), and the phone/desktop screenshots). `tests/pick-test.js` covers the long/short call and leverage settlement (judge + two-step payout table, right/wrong/flat/liquidation/void, the −100% cap, open and close price and timestamps, the compact HUD: price green above open / red below, WINNING/LOSING chip, projected P&L text, mini chart strip tags, one-click cash-out by mouse and keys C/X, the two safe zones with the no-candle / no-telegraph guarantee, the 1 Hz feed heartbeat and REST fallbacks with faked sockets, the two-step math on the score card) and the phone/desktop screenshots. `tests/feed-rate.js` and `tests/feed-live.js` measure the real feed rates (need network). `tests/liq-calib.js` is the balance simulator. `tests/cards-test.js` covers the packs: OPEN/CLOSE capture with a mocked feed (live and offline), every stat drawn on the card, determinism and 50-round pixel-hash uniqueness, rarity mapping, tear by drag/hold/button/keyboard, skip, collection save/sort/cap/protected/export/import/tamper, PNG export and share, SDK queueing and modal pause, and the phone/desktop card screenshots. Screenshots go to `screenshots-review/` (git-ignored).
 
 Copy rule: points only; never pitch tokens as profit or an investment.

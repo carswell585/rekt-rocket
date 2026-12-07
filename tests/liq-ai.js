@@ -1,11 +1,11 @@
 // Shared bot controllers for liquidation calibration and tests.
-module.exports = `function makeAct(mode, cashAt) {
+module.exports = `function makeAct(mode, cashAt, aware) {
   let lastThink = -99, held = null;
   const ignored = {};
   return function (pd) {
     const G = pd.G;
     if (mode === 'idle') return { target: G.px };
-    if (cashAt && G.rm >= cashAt && G.t > 2) return { cash: true, target: held != null ? held : G.px };
+    if (cashAt && G.rm >= cashAt && G.t > 2 && (!aware || pd.pickLive().st === 'right' || G.t > 170)) return { cash: true, target: held != null ? held : G.px };
     const typ = mode === 'typical', skill = mode === 'skilled', dodge = mode === 'dodger';
     if (typ && held != null && G.t - lastThink < 0.18) return { target: held };
     let bestX = G.px, bestS = -1e9;

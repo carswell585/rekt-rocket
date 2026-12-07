@@ -15,6 +15,7 @@ const RARITY = {
 const RANKS = ['common', 'rare', 'epic', 'legendary', 'mythic'];
 const COIN_COL = { BTC: '#f7931a', ETH: '#8c9eff', SOL: '#19f0a0' };
 const RESULT = { cash: 'CASHED OUT', dead: 'RUGGED', max: '100X CAP', closed: 'MKT CLOSE', liq: 'LIQUIDATED' };
+const PICKRES = ['right', 'wrong', 'flat', 'void'];
 
 /* ───────── hashing + seeded randomness ───────── */
 function hash53(str, seed) {
@@ -39,18 +40,25 @@ const NUM_KEYS = ['stake', 'final', 'payout', 'net', 'balAfter', 'peak', 'time',
 function normStats(s) {
   const o = { coin: ['BTC', 'ETH', 'SOL'].includes(s.coin) ? s.coin : 'BTC', ts: +s.ts || 0, practice: !!s.practice, rolled: !!s.rolled,
     reason: ['cash', 'dead', 'closed', 'max', 'liq'].includes(s.reason) ? s.reason : 'closed', src: s.src === 'live' ? 'live' : 'offline',
-    open: s.open > 0 ? +s.open : null, close: s.close > 0 ? +s.close : null, pid: String(s.pid || '------').slice(0, 8) };
+    open: s.open > 0 ? +s.open : null, close: s.close > 0 ? +s.close : null, pid: String(s.pid || '------').slice(0, 8),
+    pick: s.pick === 'long' || s.pick === 'short' ? s.pick : null, pickRes: PICKRES.includes(s.pickRes) ? s.pickRes : null,
+    openTs: +s.openTs > 0 ? +s.openTs : null, closeTs: +s.closeTs > 0 ? +s.closeTs : null, levPct: isFinite(+s.levPct) && s.levPct !== null && s.levPct !== '' ? +s.levPct : null };
   for (const k of NUM_KEYS) o[k] = isFinite(+s[k]) ? +s[k] : 0;
   o.pricePct = (o.open != null && o.close != null) ? (o.close - o.open) / o.open * 100 : null;
   if (!o.maxSpeed) o.maxSpeed = 1;
+  // call-signed % move and leveraged %: LEVERAGE × %MOVE = LEVERAGED % (a loss is capped at −100% of the wager)
+  o.callPct = o.pricePct == null || !o.pick ? null : (o.pick === 'short' ? -o.pricePct : o.pricePct);
+  if (o.levPct == null && o.callPct != null && (o.pickRes === 'right' || o.pickRes === 'wrong')) o.levPct = Math.max(-100, o.final * o.callPct);
+  if (o.reason === 'liq') o.levPct = -100;
   return o;
 }
-const isRekt = (s) => s.reason === 'liq' || s.liq > 0 || s.final < 0.5 || (s.reason === 'dead' && s.final < 1);
+const isRekt = (s) => s.reason === 'liq' || s.liq > 0 || (s.reason === 'dead' && (s.final < 5 || s.net < 0)) || (!s.practice && s.stake > 0 && s.net <= -0.5 * s.stake);
+// rarity is judged on the leverage collected (0–100x; a typical round ends near 20–40x)
 function rarityOf(s) {
   if (s.reason === 'max' || s.lev100 > 0 || s.final >= 100) return 'mythic';
-  if (s.final >= 25 || s.peak >= 50) return 'legendary';
-  if (s.final >= 10 || s.peak >= 20 || s.lev10 >= 3) return 'epic';
-  if (s.final >= 3 || s.peak >= 6 || s.lev10 >= 1 || s.bulls >= 1 || s.bestStreak >= 25) return 'rare';
+  if (s.final >= 70 || s.peak >= 90) return 'legendary';
+  if (s.final >= 45 || s.peak >= 60 || s.lev10 >= 3) return 'epic';
+  if (s.final >= 22 || s.peak >= 35 || s.lev10 >= 1 || s.bulls >= 1 || s.bestStreak >= 25) return 'rare';
   return 'common';
 }
 function badgesOf(s) {
@@ -61,18 +69,20 @@ function badgesOf(s) {
   else if (rekt) b.push(['REKT', '#ff3b5c']);
   if (s.dias > 0 || s.shieldSaves > 0) b.push(['DIAMOND HANDS', '#5be7ff']);
   if (s.bulls > 0) b.push(['BULL RIDER', '#19f0a0']);
+  if (s.pickRes === 'right' && s.pick) b.push(['CALLED IT', '#26e0a4']);
+  else if (s.pickRes === 'wrong' && s.pick) b.push(['WRONG CALL', '#ff5c70']);
   if (s.reason === 'cash') b.push(['CASHED OUT', '#8dffd2']);
   if (s.reason === 'closed') b.push(['MARKET SURVIVOR', '#ffd24a']);
   if (s.trapsHit === 0 && s.redsHit === 0 && s.caught >= 15) b.push(['FLAWLESS', '#ffffff']);
   if (s.bestStreak >= 30) b.push(['IRON STREAK', '#ffb347']);
-  if (s.lev3 + s.lev10 >= 4) b.push(['LEVERAGE JUNKIE', '#7dffa8']);
+  if (s.lev3 + s.lev10 >= 4) b.push(['BOOST JUNKIE', '#7dffa8']);
   if (s.trapsDodged >= 4) b.push(['TRAP DODGER', '#9fb3e8']);
   if (s.rugs >= 2) b.push(['RUG RUNNER', '#ffd24a']);
   if (s.maxSpeed >= 1.5) b.push(['SPEED DEMON', '#ff8a5c']);
   if (!b.length) b.push(['ROOKIE ORBIT', '#9fb3e8']);
   return b.map(x => x[0]);
 }
-const BADGE_COL = { '100X CAP': '#ff5de6', '100X HUNTER': '#ffd24a', 'LIQUIDATED': '#ff3b5c', 'REKT': '#ff3b5c', 'DIAMOND HANDS': '#5be7ff', 'BULL RIDER': '#19f0a0', 'CASHED OUT': '#8dffd2', 'MARKET SURVIVOR': '#ffd24a', 'FLAWLESS': '#ffffff', 'IRON STREAK': '#ffb347', 'LEVERAGE JUNKIE': '#7dffa8', 'TRAP DODGER': '#9fb3e8', 'RUG RUNNER': '#ffd24a', 'SPEED DEMON': '#ff8a5c', 'ROOKIE ORBIT': '#9fb3e8' };
+const BADGE_COL = { 'CALLED IT': '#26e0a4', 'WRONG CALL': '#ff5c70', '100X CAP': '#ff5de6', '100X HUNTER': '#ffd24a', 'LIQUIDATED': '#ff3b5c', 'REKT': '#ff3b5c', 'DIAMOND HANDS': '#5be7ff', 'BULL RIDER': '#19f0a0', 'CASHED OUT': '#8dffd2', 'MARKET SURVIVOR': '#ffd24a', 'FLAWLESS': '#ffffff', 'IRON STREAK': '#ffb347', 'BOOST JUNKIE': '#7dffa8', 'TRAP DODGER': '#9fb3e8', 'RUG RUNNER': '#ffd24a', 'SPEED DEMON': '#ff8a5c', 'ROOKIE ORBIT': '#9fb3e8' };
 const TITLES = {
   rekt: ['Rekt at the Open', 'Liquidated Legend', 'Margin Call Hero', 'Wick of Doom', 'Down Bad Rocket', 'Rugged in Orbit', 'Zero Hour Survivor', 'Total Wipeout', 'Crash Test Pilot', 'Blown Up Beautifully', 'Dust to Dust', 'Max Pain Pilot', 'Fried at Altitude', 'Stopped Out in Style'],
   moon: [['Leveraged', 'Cosmic', 'Hyper', 'Galactic', 'Apex', 'Infinite', 'Supreme', 'Centurion'], ['Moonshot', 'Liftoff', 'Ascension', 'Singularity', 'Warp Run', 'Jackpot', 'Rocket Lord', 'Hundredfold']],
@@ -166,7 +176,20 @@ function fmtDate(ts) {
   const d = new Date(ts), h = d.getHours() % 12 || 12, m = String(d.getMinutes()).padStart(2, '0');
   return MON[d.getMonth()] + ' ' + d.getDate() + " '" + String(d.getFullYear()).slice(2) + ' \u00B7 ' + h + ':' + m + (d.getHours() >= 12 ? ' PM' : ' AM');
 }
-const fmtMult = (m) => (m >= 100 ? '100.00' : m.toFixed(2)) + 'x';
+function tzLabel(d) { try { const p = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' }).formatToParts(d).find(x => x.type === 'timeZoneName'); return p ? p.value : ''; } catch (e) { return ''; } }
+function fmtStamp(ts) {   // local date + time with seconds + zone label, e.g. "DEC 6 · 5:13:02 PM PST"
+  if (!ts) return '--';
+  const d = new Date(ts), h = d.getHours() % 12 || 12, pad = (n) => String(n).padStart(2, '0');
+  return MON[d.getMonth()] + ' ' + d.getDate() + ' \u00B7 ' + h + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()) + (d.getHours() >= 12 ? ' PM' : ' AM') + ' ' + tzLabel(d);
+}
+function fmtClock(ts) { if (!ts) return ''; const d = new Date(ts), h = d.getHours() % 12 || 12, pad = (n) => String(n).padStart(2, '0'); return h + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); }
+const fmtMove = (x) => (x >= 0 ? '\u25B2 +' : '\u25BC \u2212') + Math.abs(x).toFixed(Math.abs(x) >= 0.1 ? 2 : 3) + '%';
+const fmtLev = (m) => (m >= 99.95 ? '100' : m.toFixed(1)) + 'x';
+const fmtSgn = (x, d) => (x > 0.0004 ? '+' : x < -0.0004 ? '\u2212' : '') + Math.abs(x).toFixed(d);
+const fmtPctS = (x) => fmtSgn(x, Math.abs(x) >= 100 ? 1 : 2) + '%';
+const fmtMv = (x) => fmtSgn(x, Math.abs(x) >= 0.1 ? 2 : 3) + '%';
+const fmtPnl = (x) => fmtSgn(x, Math.abs(x) >= 1000 ? 0 : Math.abs(x) >= 100 ? 1 : 2);
+const fmtPts1 = (n) => { const f = Math.floor(Math.abs(n) * 100 + 1e-6) / 100; return (f % 1 ? f.toFixed(2).replace(/0$/, '') : String(f)).replace(/\B(?=(\d{3})+(?!\d))/g, ','); };
 
 /* ───────── palette ───────── */
 function palette(card) {
@@ -357,15 +380,24 @@ function drawArt(ctx, card, P, x, y, w, h) {
 function drawSpark(ctx, card, P, x, y, w, h) {
   const s = card.stats, cs = card.path.c;
   ctx.fillStyle = 'rgba(5,8,18,0.72)'; rrPath(ctx, x, y, w, h, 8); ctx.fill(); ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 1; ctx.stroke();
-  const live = s.src === 'live' && s.open != null && s.close != null;
+  const called = !!s.pick;
   const upc = s.pricePct == null ? '#9fb3e8' : s.pricePct >= 0 ? '#26e0a4' : '#ff5c70';
+  const rc = s.pickRes === 'right' ? '#26e0a4' : s.pickRes === 'wrong' ? '#ff5c70' : '#cfd8ff';
   T(ctx, 'OPEN', x + 8, y + 11, 7, '#7f93c9', 'left', 800);
-  T(ctx, s.src === 'live' ? 'CHANGE \u00B7 LIVE' : 'CHANGE \u00B7 OFFLINE', x + w / 2, y + 11, 7, s.src === 'live' ? '#19f0a0' : '#7f93c9', 'center', 800);
+  T(ctx, called ? 'YOUR CALL' : (s.src === 'live' ? 'CHANGE \u00B7 LIVE' : 'CHANGE \u00B7 OFFLINE'), x + w / 2, y + 11, 7, called ? '#9fb3e8' : (s.src === 'live' ? '#19f0a0' : '#7f93c9'), 'center', 800);
   T(ctx, 'CLOSE', x + w - 8, y + 11, 7, '#7f93c9', 'right', 800);
   T(ctx, fmtPrice(s.open), x + 8, y + 24, 12, '#ffffff', 'left', 800, 92);
-  T(ctx, s.pricePct == null ? '--' : (s.pricePct >= 0 ? '\u25B2 +' : '\u25BC ') + s.pricePct.toFixed(2) + '%', x + w / 2, y + 24, 12, upc, 'center', 800, 84);
+  if (called) {
+    const pt = (s.pick === 'long' ? '\u25B2 LONG' : '\u25BC SHORT') + (s.pickRes === 'right' ? ' \u2713 RIGHT' : s.pickRes === 'wrong' ? ' \u2717 WRONG' : s.pickRes === 'flat' ? ' \u00B7 FLAT' : '');
+    T(ctx, pt, x + w / 2, y + 24, 11, rc, 'center', 900, 96);
+  } else T(ctx, s.pricePct == null ? '--' : (s.pricePct >= 0 ? '\u25B2 +' : '\u25BC ') + s.pricePct.toFixed(2) + '%', x + w / 2, y + 24, 12, upc, 'center', 800, 84);
   T(ctx, fmtPrice(s.close), x + w - 8, y + 24, 12, s.pricePct == null ? '#ffffff' : upc, 'right', 800, 92);
-  const cx0 = x + 10, cy0 = y + 33, cw = w - 20, ch = h - 41;
+  if (called) {
+    T(ctx, fmtStamp(s.openTs), x + 8, y + 34, 6.8, '#9fb3e8', 'left', 700, 96);
+    T(ctx, s.pricePct == null ? 'NO PRICE' : fmtMove(s.pricePct), x + w / 2, y + 34, 8, upc, 'center', 800, 80);
+    T(ctx, fmtStamp(s.closeTs), x + w - 8, y + 34, 6.8, '#9fb3e8', 'right', 700, 96);
+  }
+  const top0 = called ? 40 : 33, cx0 = x + 10, cy0 = y + top0, cw = w - 20, ch = h - top0 - (called ? 14 : 8);
   if (!cs.length) { T(ctx, '--', x + w / 2, cy0 + ch / 2 + 4, 12, '#5f729f', 'center', 800); return; }
   let lo = Infinity, hi = -Infinity; for (const c of cs) { if (c[2] < lo) lo = c[2]; if (c[1] > hi) hi = c[1]; }
   if (hi - lo < 1e-9) { const d = Math.abs(hi) * 0.001 || 1; hi += d; lo -= d; }
@@ -373,7 +405,13 @@ function drawSpark(ctx, card, P, x, y, w, h) {
   const Y = (v) => cy0 + ch - (v - lo) / (hi - lo) * ch;
   ctx.strokeStyle = 'rgba(255,255,255,0.07)'; ctx.lineWidth = 1; ctx.beginPath(); for (let i = 0; i < 3; i++) { const yy = cy0 + ch * (i / 2); ctx.moveTo(cx0, yy); ctx.lineTo(cx0 + cw, yy); } ctx.stroke();
   const n = cs.length, step = cw / n, bw = clamp(step * 0.58, 3, 14);
-  ctx.setLineDash([3, 3]); ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.beginPath(); ctx.moveTo(cx0, Y(cs[0][0])); ctx.lineTo(cx0 + cw, Y(cs[0][0])); ctx.stroke(); ctx.setLineDash([]);
+  const yOpen = Y(cs[0][0]);
+  if (called) {   // winning side of the open line is washed green, losing side red
+    const winUp = s.pick === 'long', yy = clamp(yOpen, cy0, cy0 + ch);
+    ctx.fillStyle = winUp ? 'rgba(38,224,164,0.08)' : 'rgba(255,92,112,0.08)'; ctx.fillRect(cx0, cy0, cw, yy - cy0);
+    ctx.fillStyle = winUp ? 'rgba(255,92,112,0.08)' : 'rgba(38,224,164,0.08)'; ctx.fillRect(cx0, yy, cw, cy0 + ch - yy);
+  }
+  ctx.setLineDash([3, 3]); ctx.strokeStyle = called ? 'rgba(255,236,160,0.9)' : 'rgba(255,255,255,0.35)'; ctx.lineWidth = called ? 1.2 : 1; ctx.beginPath(); ctx.moveTo(cx0, yOpen); ctx.lineTo(cx0 + cw, yOpen); ctx.stroke(); ctx.setLineDash([]);
   cs.forEach((c, i) => {
     const xx = cx0 + step * (i + 0.5), col = c[3] >= c[0] ? '#26a69a' : '#ef5350';
     ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(xx, Y(c[1])); ctx.lineTo(xx, Y(c[2])); ctx.stroke();
@@ -381,18 +419,32 @@ function drawSpark(ctx, card, P, x, y, w, h) {
   });
   const last = cs[n - 1], lx = cx0 + step * (n - 0.5), ly = Y(last[3]);
   ctx.fillStyle = '#fff'; ctx.shadowColor = upc; ctx.shadowBlur = 8; ctx.beginPath(); ctx.arc(lx, ly, 2.6, 0, 6.283); ctx.fill(); ctx.shadowBlur = 0;
-  if (card.path.kind === 'mult') T(ctx, 'MULTIPLIER PATH (NO PRICE FEED)', x + w - 8, y + h - 4, 6.5, '#5f729f', 'right', 700);
+  if (called) {   // chart markers: OPEN tag on the open line, start / close times on the time axis, call verdict
+    T(ctx, 'OPEN ' + fmtPrice(s.open), cx0 + 17, yOpen - 3, 6.8, '#ffeca0', 'left', 800, 92);
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(cx0 + 0.5, cy0 + ch); ctx.lineTo(cx0 + 0.5, cy0 + ch + 3); ctx.moveTo(cx0 + cw - 0.5, cy0 + ch); ctx.lineTo(cx0 + cw - 0.5, cy0 + ch + 3); ctx.stroke();
+    T(ctx, 'START ' + fmtClock(s.openTs), cx0, y + h - 3, 6.8, '#9fb3e8', 'left', 700, 90);
+    T(ctx, 'END ' + fmtClock(s.closeTs), cx0 + cw, y + h - 3, 6.8, '#9fb3e8', 'right', 700, 90);
+    const long = s.pick === 'long', mx = cx0 + 7;      // LONG ▲ / SHORT ▼ marker on the open line, where the call was made
+    ctx.fillStyle = '#ffeca0'; ctx.beginPath();
+    if (long) { ctx.moveTo(mx, yOpen - 7); ctx.lineTo(mx - 5, yOpen + 1); ctx.lineTo(mx + 5, yOpen + 1); } else { ctx.moveTo(mx, yOpen + 7); ctx.lineTo(mx - 5, yOpen - 1); ctx.lineTo(mx + 5, yOpen - 1); }
+    ctx.closePath(); ctx.fill();
+    const tw = 40, ty = yOpen > cy0 + ch / 2 ? cy0 + 1 : cy0 + ch - 11;
+    ctx.fillStyle = 'rgba(255,236,160,0.95)'; rrPath(ctx, mx + 9, ty, tw, 10, 4); ctx.fill();
+    T(ctx, long ? '\u25B2 LONG' : '\u25BC SHORT', mx + 9 + tw / 2, ty + 7.6, 7, '#1a1405', 'center', 900, tw - 4);
+    T(ctx, s.pickRes === 'right' ? 'CALL RIGHT' : s.pickRes === 'wrong' ? 'CALL WRONG' : s.pickRes === 'flat' ? 'FLAT' : '', x + w / 2, y + h - 3, 6.8, s.pickRes === 'right' ? '#26e0a4' : s.pickRes === 'wrong' ? '#ff5c70' : '#cfd8ff', 'center', 800, 100);
+  }
+  if (card.path.kind === 'mult') T(ctx, 'LEVERAGE PATH (NO PRICE FEED)', x + w - 8, y + h - 4, 6.5, '#5f729f', 'right', 700);
 }
 
 /* ───────── stats grid + footer ───────── */
 function drawStats(ctx, card, P, y0) {
   const s = card.stats, x0 = 14, cw = 73, ch = 28;
-  const res = s.rolled ? 'NOT COUNTED' : (RESULT[s.reason] || 'ROUND OVER');
+  const res = s.rolled ? 'NOT COUNTED' : (s.pickRes === 'wrong' && s.reason !== 'liq' && !s.practice ? 'WRONG CALL' : (RESULT[s.reason] || 'ROUND OVER'));
   const rows = [
-    [['PEAK', fmtMult(s.peak), '#ffd24a'], ['SURVIVED', fmtTime(s.time)], ['GREENS', fmtInt(s.caught), '#26e0a4'], ['BEST STREAK', fmtInt(s.bestStreak)]],
+    [['PEAK LEV', fmtLev(s.peak), '#ffd24a'], ['SURVIVED', fmtTime(s.time)], ['GREENS', fmtInt(s.caught), '#26e0a4'], ['BEST STREAK', fmtInt(s.bestStreak)]],
     [['REDS HIT', fmtInt(s.redsHit), s.redsHit ? '#ff7b8a' : null], ['TRAPS DODGED', fmtInt(s.trapsDodged), '#9fe8ff'], ['TRAPS HIT', fmtInt(s.trapsHit), s.trapsHit ? '#ff5c70' : null], ['RUGS DODGED', fmtInt(s.rugs)]],
-    [['3x GRABS', fmtInt(s.lev3), s.lev3 ? '#7dffa8' : null], ['10x GRABS', fmtInt(s.lev10), s.lev10 ? '#7dffa8' : null], ['100x GRABS', fmtInt(s.lev100), s.lev100 ? '#ffd24a' : null], ['BULL RUNS', fmtInt(s.bulls), s.bulls ? '#26e0a4' : null]],
-    [['LIVES LEFT', s.lives + ' / 3', s.lives ? '#ff7aa2' : '#ff5c70'], ['MAX SPEED', s.maxSpeed.toFixed(1) + 'x', s.maxSpeed >= 1.5 ? '#ff9a5c' : null], ['BALANCE', s.practice ? '--' : fmtInt(s.balAfter), '#ffd24a'], ['RESULT', res, s.reason === 'max' ? '#ff9af0' : (s.reason === 'dead' || s.reason === 'liq') ? '#ff7b8a' : '#8dffd2']]
+    [['3x BOOSTS', fmtInt(s.lev3), s.lev3 ? '#7dffa8' : null], ['10x BOOSTS', fmtInt(s.lev10), s.lev10 ? '#7dffa8' : null], ['100x BOOSTS', fmtInt(s.lev100), s.lev100 ? '#ffd24a' : null], ['BULL RUNS', fmtInt(s.bulls), s.bulls ? '#26e0a4' : null]],
+    [['LIVES LEFT', s.lives + ' / 3', s.lives ? '#ff7aa2' : '#ff5c70'], ['MAX SPEED', s.maxSpeed.toFixed(1) + 'x', s.maxSpeed >= 1.5 ? '#ff9a5c' : null], ['BALANCE', s.practice ? '--' : fmtPts1(s.balAfter), '#ffd24a'], ['RESULT', res, s.reason === 'max' ? '#ff9af0' : (s.reason === 'dead' || s.reason === 'liq' || res === 'WRONG CALL') ? '#ff7b8a' : '#8dffd2']]
   ];
   rows.forEach((row, ri) => row.forEach((c, ci) => {
     const x = x0 + ci * cw, y = y0 + ri * ch;
@@ -401,20 +453,54 @@ function drawStats(ctx, card, P, y0) {
     T(ctx, c[1], x + 6, y + 23, 12.5, c[2] || '#ffffff', 'left', 800, cw - 10);
   }));
 }
-function drawMult(ctx, card, P, y0) {
-  const s = card.stats;
-  const mc = s.final >= 1 ? '#26e0a4' : s.final >= 0.5 ? '#ffd24a' : '#ff5c70';
-  T(ctx, 'FINAL MULTIPLIER', 20, y0 + 9, 7, '#8aa0d8', 'left', 800);
-  T(ctx, fmtMult(s.final), 18, y0 + 41, 36, mc, 'left', 900, 160);
-  const L = [['WAGER', s.practice ? 'PRACTICE' : fmtInt(s.stake), '#ffffff'], ['PAYOUT', s.practice ? '--' : fmtInt(s.payout), '#ffd24a'], ['NET', s.practice ? '--' : (s.net >= 0 ? '+' : '\u2212') + fmtInt(s.net), s.practice ? '#8aa0d8' : s.net > 0 ? '#26e0a4' : s.net < 0 ? '#ff5c70' : '#ffffff']];
-  L.forEach((l, i) => { const yy = y0 + 12 + i * 16; T(ctx, l[0], 192, yy, 7.5, '#8aa0d8', 'left', 800); T(ctx, l[1] + (s.practice ? '' : ' pts'), 306, yy, 12, l[2], 'right', 800, 92); });
+// The score card's math, in two steps:  LEVERAGE × % MOVE = LEVERAGED %   then   LEVERAGED % × WAGER = POINTS
+function eqBox(ctx, x, y, w, h, label, val, col, fill) {
+  ctx.fillStyle = fill || 'rgba(255,255,255,0.07)'; rrPath(ctx, x, y, w, h, 5); ctx.fill();
+  T(ctx, label, x + w / 2, y + 8.5, 6, '#8aa0d8', 'center', 800, w - 4);
+  T(ctx, val, x + w / 2, y + h - 5, 13, col, 'center', 900, w - 6);
+}
+function drawMath(ctx, card, P, y0) {
+  const s = card.stats, X0 = 14, BW = 84, OP = 20, BH = 29;
+  const G = '#26e0a4', R = '#ff5c70', W = '#ffffff', Y = '#ffd24a';
+  const lc = s.levPct == null ? W : s.levPct > 0.0004 ? G : s.levPct < -0.0004 ? R : W;
+  const liq = s.reason === 'liq';
+  if (!s.pick) {   // older cards (no call): leverage and the plain payout
+    T(ctx, 'FINAL LEVERAGE', 20, y0 + 9, 7, '#8aa0d8', 'left', 800);
+    T(ctx, fmtLev(s.final), 18, y0 + 41, 36, Y, 'left', 900, 160);
+    const L = [['WAGER', s.practice ? 'PRACTICE' : fmtPts1(s.stake), W], ['RETURN', s.practice ? '--' : fmtPts1(s.payout), Y], ['NET', s.practice ? '--' : fmtPnl(s.net), s.net > 0 ? G : s.net < 0 ? R : W]];
+    L.forEach((l, i) => { const yy = y0 + 12 + i * 16; T(ctx, l[0], 192, yy, 7.5, '#8aa0d8', 'left', 800); T(ctx, l[1] + (s.practice ? '' : ' pts'), 306, yy, 12, l[2], 'right', 800, 92); });
+    return;
+  }
+  const rr1 = y0 + 1, rr2 = y0 + 1 + BH + 4;
+  const moveTxt = s.callPct == null ? 'NO PRICE' : fmtMv(s.callPct);
+  const mc = s.callPct == null ? '#9fb3e8' : s.callPct > 0 ? G : s.callPct < 0 ? R : W;
+  const capped = s.callPct != null && s.final * s.callPct < -100 && !liq;
+  const bx = (i) => X0 + i * (BW + OP);
+  // step 1
+  if (liq) {
+    ctx.fillStyle = 'rgba(255,59,92,0.16)'; rrPath(ctx, X0, rr1, 292, BH, 5); ctx.fill();
+    T(ctx, 'LIQUIDATED \u00B7 ' + (s.pickRes === 'right' ? 'CALL WAS RIGHT BUT ' : '') + 'FULL LOSS', X0 + 146, rr1 + 12, 8, '#ff9aa9', 'center', 800, 280);
+    T(ctx, 'LEVERAGE \u2192 0x  =  \u2212100%', X0 + 146, rr1 + 25, 13, R, 'center', 900, 280);
+  } else {
+    eqBox(ctx, bx(0), rr1, BW, BH, 'LEVERAGE', fmtLev(s.final), Y);
+    eqBox(ctx, bx(1), rr1, BW, BH, (s.pick === 'long' ? 'LONG' : 'SHORT') + ' % MOVE', moveTxt, mc);
+    eqBox(ctx, bx(2), rr1, BW, BH, capped ? 'LEVERAGED % (CAP)' : 'LEVERAGED %', s.levPct == null ? '--' : fmtPctS(s.levPct), lc, 'rgba(255,255,255,0.13)');
+    T(ctx, '\u00D7', bx(0) + BW + OP / 2, rr1 + BH - 7, 14, '#cfd8ff', 'center', 900);
+    T(ctx, '=', bx(1) + BW + OP / 2, rr1 + BH - 7, 14, '#cfd8ff', 'center', 900);
+  }
+  // step 2
+  const pts = s.practice ? '--' : fmtPnl(s.net) + ' pts';
+  eqBox(ctx, bx(0), rr2, BW, BH, 'LEVERAGED %', liq ? '\u2212100%' : (s.levPct == null ? '--' : fmtPctS(s.levPct)), liq ? R : lc);
+  eqBox(ctx, bx(1), rr2, BW, BH, 'WAGER', s.practice ? 'PRACTICE' : fmtPts1(s.stake) + ' pts', W);
+  eqBox(ctx, bx(2), rr2, BW, BH, s.practice ? 'POINTS' : 'POINTS \u00B7 RETURN ' + fmtPts1(s.payout), pts, s.practice ? '#8aa0d8' : s.net > 0 ? G : s.net < 0 ? R : W, s.net > 0 ? 'rgba(38,224,164,0.18)' : s.net < 0 ? 'rgba(255,92,112,0.18)' : 'rgba(255,255,255,0.13)');
+  T(ctx, '\u00D7', bx(0) + BW + OP / 2, rr2 + BH - 7, 14, '#cfd8ff', 'center', 900);
+  T(ctx, '=', bx(1) + BW + OP / 2, rr2 + BH - 7, 14, '#cfd8ff', 'center', 900);
 }
 function drawFooter(ctx, card, y0) {
   const s = card.stats;
   T(ctx, fmtDate(s.ts), 16, y0 + 11, 8, '#9fb3e8', 'left', 700);
   T(ctx, 'PILOT ' + s.pid, 304, y0 + 11, 8, '#9fb3e8', 'right', 700);
-  T(ctx, 'carswell585.github.io/rekt-rocket', CW / 2, y0 + 25, 8, '#7f93c9', 'center', 700);
-  T(ctx, 'POINTS ONLY \u00B7 NO REAL MONEY' + (s.practice ? ' \u00B7 PRACTICE' : ''), CW / 2, y0 + 36, 6.5, '#5f729f', 'center', 700);
+  T(ctx, 'carswell585.github.io/rekt-rocket \u00B7 POINTS ONLY \u00B7 NO REAL MONEY' + (s.practice ? ' \u00B7 PRACTICE' : ''), CW / 2, y0 + 24, 7, '#6f82b8', 'center', 700, 290);
 }
 
 /* ───────── frame ───────── */
@@ -469,11 +555,11 @@ function drawBaseInto(ctx, card) {
   T(ctx, s.coin, CW - 14 - cw2 / 2, 39.5, 9, cc, 'center', 900);
   if (s.practice) T(ctx, 'PRACTICE', CW / 2, 39.5, 9, '#9fb3e8', 'center', 900);
   T(ctx, card.title, CW / 2, 62, 18, '#ffffff', 'center', 900, 292);
-  const art = drawArt(ctx, card, P, 14, 70, 292, 104);
-  drawSpark(ctx, card, P, 14, 180, 292, 84);
-  drawMult(ctx, card, P, 268);
-  drawStats(ctx, card, P, 318);
-  drawFooter(ctx, card, 432);
+  const art = drawArt(ctx, card, P, 14, 70, 292, 76);
+  drawSpark(ctx, card, P, 14, 150, 292, 108);
+  drawMath(ctx, card, P, 260);
+  drawStats(ctx, card, P, 326);
+  drawFooter(ctx, card, 442);
   if (s.practice) { ctx.save(); ctx.translate(CW / 2, CH / 2); ctx.rotate(-0.5); ctx.font = FONT(900, 52); ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(255,255,255,0.10)'; ctx.fillText('PRACTICE', 0, 16); ctx.restore(); }
   ctx.restore();
   drawFrame(ctx, card, P, style);
@@ -612,7 +698,7 @@ function importJSON(str) {      // future cross-device collecting: verifies each
 }
 
 /* ───────── PNG export + share ───────── */
-const shareText = (card) => 'My Rekt Rocket ' + RARITY[card.rarity].name + ' card "' + card.title + '" \u2014 ' + fmtMult(card.stats.final) + ' multiplier (' + card.stats.coin + ', points only) ' + GAME_URL;
+const shareText = (card) => 'My Rekt Rocket ' + RARITY[card.rarity].name + ' card "' + card.title + '" \u2014 ' + fmtLev(card.stats.final) + ' leverage (' + card.stats.coin + ', points only) ' + GAME_URL;
 const fileName = (card) => 'rekt-rocket-' + card.id.replace('#', '') + '.png';
 function toBlob(card, scale) { const c = renderCanvas(card, scale || 2); return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('toBlob failed')), 'image/png')); }
 function download(blob, name) {
@@ -628,5 +714,5 @@ async function share(card) {
   download(blob, name); return { how: 'download' };
 }
 
-window.RektCards = { CW, CH, CAP, STATIC_T, GAME_URL, RARITY, RANKS, normStats, rarityOf, badgesOf, isRekt, themeOf, build, buildPath, makeCandles, validCard, palette, frameStyle, drawCard, renderCanvas, cardInfo, drawBack, hash53, load, add, list, clear, enforceCap, exportJSON, importJSON, toBlob, share, download, shareText, fileName, fmtPrice, fmtInt, fmtMult, fmtTime, fmtDate, PATTERNS, TRAILS, FRAMES };
+window.RektCards = { CW, CH, CAP, STATIC_T, GAME_URL, RARITY, RANKS, normStats, rarityOf, badgesOf, isRekt, themeOf, build, buildPath, makeCandles, validCard, palette, frameStyle, drawCard, renderCanvas, cardInfo, drawBack, hash53, load, add, list, clear, enforceCap, exportJSON, importJSON, toBlob, share, download, shareText, fileName, fmtPrice, fmtInt, fmtLev, fmtTime, fmtDate, PATTERNS, TRAILS, FRAMES };
 })();
